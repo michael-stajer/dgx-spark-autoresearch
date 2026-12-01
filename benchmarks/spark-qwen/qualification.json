@@ -1,0 +1,145 @@
+{
+  "date": "2026-12-01",
+  "hardware": "one NVIDIA GB10, SM12.1, 128GB shared CPU/GPU memory",
+  "nodes_used": 1,
+  "checkpoint_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "weight_sha256": "f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b",
+  "precision": "FP16 weights/activations/KV; FP32 accumulation/logits",
+  "limits": {
+    "prompt_tokens": 512,
+    "output_tokens": 128,
+    "admitted_requests": 8
+  },
+  "source": {
+    "crate_hashes": {
+      "crates/spark-qwen/Cargo.toml": "7100f8c9d6539ba372b3fffdc0a20b3a17b98f35de607b524370065a959e55d9",
+      "crates/spark-qwen/build.rs": "0318f41f76795cf4e3071b6740c5ec9dfcbd73c840efdf2ef7113a104026d43e",
+      "crates/spark-qwen/csrc/qwen.cu": "0b868ae6adf343a54142f62e01152dce9a5023cf7e81ca4f3feecf4b2c4637f8",
+      "crates/spark-qwen/src/cuda.rs": "b395abc998f12d8b3413ef5b55c25134f3ee2859550b8a91a36f942a51aca692",
+      "crates/spark-qwen/src/engine.rs": "c6902bb0540c54258ee32049073e347c4a573e1eb6be54e85c3bc995785791b4",
+      "crates/spark-qwen/src/main.rs": "42022e6c770ff47d498f4ef3c0becd3adafe0c4a9e9a57f597108d0e48db56a7",
+      "crates/spark-qwen/src/server.rs": "54e64bc9a199370ff1ce67b8eaef9fb2416d8f2c0f3334d2bf5225bb4faae743",
+      "crates/spark-qwen/src/tests.rs": "8a8df707b85c0b5e51c3c1ab39a90ca0641634a8f92833c2fcfe0022d6f8457d"
+    },
+    "binary_sha256": "6026a023ea0b588a3210f8823f97c6f65963cb9920e224e005599b5e6c5e7437"
+  },
+  "evaluation": {
+    "gpu_and_permit_tests_passed": 4,
+    "formal_checks_passed": 22,
+    "intentional_mutations_caught": 26,
+    "cycle_cap_seconds": 300,
+    "cpu_quota_cores": 2,
+    "trial_memory_limit_gib": 4,
+    "swap_allowed": false,
+    "bounded_wrapper_timeout_signal_tests": "pass"
+  },
+  "runs": [
+    {
+      "summary": {
+        "1": {
+          "successes": 3,
+          "output_tokens": 384,
+          "wall_seconds": 3.7535682059824467,
+          "aggregate_output_tok_s": 102.30265681278412
+        },
+        "4": {
+          "successes": 12,
+          "output_tokens": 1536,
+          "wall_seconds": 3.867461334913969,
+          "aggregate_output_tok_s": 397.1597559705579
+        },
+        "8": {
+          "successes": 24,
+          "output_tokens": 3072,
+          "wall_seconds": 4.248545361682773,
+          "aggregate_output_tok_s": 723.0710133652041
+        }
+      },
+      "all_http_workload_requests_completed": true,
+      "all_outputs_128_tokens": true,
+      "production_api_before_during_after": "pass",
+      "production_fingerprint_unchanged": true,
+      "overlapping_inference_samples": 18,
+      "minimum_available_ram_gib": 15.494407653808594,
+      "public_stream_probe_seconds": {
+        "before": 0.275,
+        "during": 0.503,
+        "after": 0.274
+      }
+    },
+    {
+      "summary": {
+        "1": {
+          "successes": 3,
+          "output_tokens": 384,
+          "wall_seconds": 3.779083523899317,
+          "aggregate_output_tok_s": 101.61193780755151
+        },
+        "4": {
+          "successes": 12,
+          "output_tokens": 1536,
+          "wall_seconds": 3.8969362508505583,
+          "aggregate_output_tok_s": 394.1557934556275
+        },
+        "8": {
+          "successes": 24,
+          "output_tokens": 3072,
+          "wall_seconds": 4.2718948144465685,
+          "aggregate_output_tok_s": 719.1188298015205
+        }
+      },
+      "all_http_workload_requests_completed": true,
+      "all_outputs_128_tokens": true,
+      "production_api_before_during_after": "pass",
+      "production_fingerprint_unchanged": true,
+      "overlapping_inference_samples": 17,
+      "minimum_available_ram_gib": 15.512691497802734,
+      "public_stream_probe_seconds": {
+        "before": 0.272,
+        "during": 0.51,
+        "after": 0.271
+      }
+    }
+  ],
+  "experiments": [
+    {
+      "change": "collection window 5ms to20ms",
+      "retained": false,
+      "reason": "No material throughput gain; batches still fragmented."
+    },
+    {
+      "change": "Move per-row token validation from async HTTP handlers to inference worker before model batching; retain5ms collection.",
+      "retained": true,
+      "reason": "Both repeats completed full batches with reference/API checks intact. C4~395;C8~721 aggregate output tokens/sec."
+    }
+  ],
+  "historical_comparison": {
+    "vllm_cuda_graphs": {
+      "4": 638.1,
+      "8": 1209.7
+    },
+    "archived_rust_candle": {
+      "4": 195.6,
+      "8": 320.2
+    },
+    "caveat": "Same frozen request workload, earlier shared-hardware measurements; not a new simultaneous A/B or sustained qualification."
+  },
+  "final_state": {
+    "experimental_http_endpoint": "stopped after trials",
+    "production_services": "unchanged",
+    "original_rust_canary": "active"
+  },
+  "gaps": [
+    "GB10 DeepSeek",
+    "multi-host execution",
+    "streaming/tools/Responses on new provider",
+    "continuous/paged batching",
+    "active cancellation preemption",
+    "full-native-context qualification",
+    "unattended autoresearch"
+  ],
+  "toolchain": {
+    "rust": "1.100.1",
+    "cuda": "13.0.88"
+  }
+}

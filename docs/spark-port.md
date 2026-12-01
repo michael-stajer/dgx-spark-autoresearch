@@ -6,8 +6,9 @@ Develop a complete Rust/CUDA inference backend for GB10 DGX Sparks, optimized fo
 The intended public release should run on a single Spark or distribute a compatible model across multiple Sparks.
 A drop-in claim requires model, API, quality, capacity and operational evidence on the released configuration.
 
-This fork currently contains the upstream GB300 implementation plus Spark planning instructions.
-No kernel, loader, scheduler or networking port has been implemented or benchmarked here.
+This fork contains the upstream GB300 implementation and a separate native GB10 Qwen3-0.6B generative provider.
+See [provider qualification](spark-qwen.md) and [synthetic receipts](../benchmarks/spark-qwen/README.md).
+The GB10 DeepSeek loader/kernel port and distributed model execution remain unimplemented.
 The upstream provider is DeepSeek-V4.1-Flash-1017. Other DeepSeek versions require architecture-specific validation.
 
 ## Preserved comparison
@@ -28,11 +29,11 @@ A materially different environment or workload requires a newly matched baseline
 
 ## Implementation sequence
 
-1. **GB10 build and device qualification.** Audit `.cargo/config.toml`, CUDA build scripts, device guards and kernel instructions.
+1. **GB10 build and device qualification (Qwen path implemented).** Audit `.cargo/config.toml`, CUDA build scripts, device guards and kernel instructions.
    The original build targets Neoverse-V2 and SM103a, including hardware-specific CUDA code.
    Implement GB10 paths and validate individual operators against independent numerical references.
    Budget weights, caches, scratch, runtime and safety headroom from unified physical RAM.
-2. **Small generative provider.** Add Qwen3-0.6B using reusable upstream serving and execution infrastructure where suitable.
+2. **Small generative provider (native Qwen implemented).** Add Qwen3-0.6B using reusable upstream serving and execution infrastructure where suitable.
    The inherited Qwen embedding sidecar is not a Qwen generative provider.
    Match the saved checkpoint, FP16 semantics, tokenizer and workload before making comparative claims.
    Preserve evaluator isolation and numerical reference checks from earlier work.

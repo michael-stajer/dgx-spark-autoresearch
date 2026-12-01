@@ -1,0 +1,841 @@
+{
+  "engine": "spark-qwen-native",
+  "checkpoint_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "dtype": "float16",
+  "max_tokens": 128,
+  "temperature": 0,
+  "thinking": false,
+  "cache_state": "no shared prefix cache",
+  "concurrency": [
+    1,
+    4,
+    8
+  ],
+  "prompts": [
+    "Write a detailed story about a sailor discovering an island. Continue for at least 500 words.",
+    "List the integers from 1 to 200 in order, separated by commas. Include every integer.",
+    "Describe how to plant and grow a vegetable garden. Give at least twenty detailed steps."
+  ],
+  "bursts": [
+    {
+      "concurrency": 1,
+      "round": 0,
+      "results": [
+        {
+          "seconds": 1.54166897572577,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage with his crew, navigating the treacherous waters of the South Pacific, when he stumbled upon this island.\n\nThe island was unlike anything he had ever seen. Towering trees stretched high above, their leaves shimmering like silver in the sunlight. The air was thick with the scent of damp",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 1,
+            "elapsed_seconds": 1.286759953,
+            "ttft_seconds": 0.191257487
+          }
+        }
+      ],
+      "successes": 1,
+      "output_tokens": 128,
+      "wall_seconds": 1.5439990237355232,
+      "aggregate_output_tok_s": 82.90160682247009,
+      "latency_p50_seconds": 1.54166897572577,
+      "latency_max_seconds": 1.54166897572577
+    },
+    {
+      "concurrency": 1,
+      "round": 1,
+      "results": [
+        {
+          "seconds": 1.4474526401609182,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 1,
+            "elapsed_seconds": 1.296132933,
+            "ttft_seconds": 0.19568021
+          }
+        }
+      ],
+      "successes": 1,
+      "output_tokens": 128,
+      "wall_seconds": 1.44822702370584,
+      "aggregate_output_tok_s": 88.38393283979971,
+      "latency_p50_seconds": 1.4474526401609182,
+      "latency_max_seconds": 1.4474526401609182
+    },
+    {
+      "concurrency": 1,
+      "round": 2,
+      "results": [
+        {
+          "seconds": 1.4117488618940115,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 1,
+            "elapsed_seconds": 1.2636932029999999,
+            "ttft_seconds": 0.169727684
+          }
+        }
+      ],
+      "successes": 1,
+      "output_tokens": 128,
+      "wall_seconds": 1.4126371666789055,
+      "aggregate_output_tok_s": 90.61066990112302,
+      "latency_p50_seconds": 1.4117488618940115,
+      "latency_max_seconds": 1.4117488618940115
+    },
+    {
+      "concurrency": 4,
+      "round": 0,
+      "results": [
+        {
+          "seconds": 2.9145956821739674,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage, his life's purpose fulfilled by the sea, but one day, he felt a strange pull that led him to the island.\n\nAs he stepped onto the shore, the air was thick with the scent of salt and pine, and the trees seemed to hold their breath. The jungle was alive",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 3,
+            "elapsed_seconds": 1.27578607,
+            "ttft_seconds": 0.228529009
+          }
+        },
+        {
+          "seconds": 2.866942124441266,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage, his life's purpose fulfilled by the sea, but one day, he felt a strange pull that led him to the island.\n\nAs he stepped onto the shore, the air was thick with the scent of salt and pine, and the trees seemed to hold their breath. The jungle was alive",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 3,
+            "elapsed_seconds": 1.27578607,
+            "ttft_seconds": 0.228529009
+          }
+        },
+        {
+          "seconds": 2.842120846733451,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage, his life's purpose fulfilled by the sea, but one day, he felt a strange pull that led him to the island.\n\nAs he stepped onto the shore, the air was thick with the scent of salt and pine, and the trees seemed to hold their breath. The jungle was alive",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 3,
+            "elapsed_seconds": 1.27578607,
+            "ttft_seconds": 0.228529009
+          }
+        },
+        {
+          "seconds": 1.5910017788410187,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage with his crew, navigating the treacherous waters of the South Pacific, when he stumbled upon this island.\n\nThe island was unlike anything he had ever seen. Towering trees stretched high above, their leaves shimmering like silver in the sunlight. The air was thick with the scent of damp",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 1,
+            "elapsed_seconds": 1.399911238,
+            "ttft_seconds": 0.302138903
+          }
+        }
+      ],
+      "successes": 4,
+      "output_tokens": 512,
+      "wall_seconds": 2.9162573162466288,
+      "aggregate_output_tok_s": 175.56749781564886,
+      "latency_p50_seconds": 2.8545314855873585,
+      "latency_max_seconds": 2.9145956821739674
+    },
+    {
+      "concurrency": 4,
+      "round": 1,
+      "results": [
+        {
+          "seconds": 2.8347332514822483,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 3,
+            "elapsed_seconds": 1.265451999,
+            "ttft_seconds": 0.217650059
+          }
+        },
+        {
+          "seconds": 2.8980074133723974,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 3,
+            "elapsed_seconds": 1.265451999,
+            "ttft_seconds": 0.217650059
+          }
+        },
+        {
+          "seconds": 2.8586407508701086,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 3,
+            "elapsed_seconds": 1.265451999,
+            "ttft_seconds": 0.217650059
+          }
+        },
+        {
+          "seconds": 1.5858544278889894,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 1,
+            "elapsed_seconds": 1.415863626,
+            "ttft_seconds": 0.314331803
+          }
+        }
+      ],
+      "successes": 4,
+      "output_tokens": 512,
+      "wall_seconds": 2.8998545669019222,
+      "aggregate_output_tok_s": 176.56057853514992,
+      "latency_p50_seconds": 2.8466870011761785,
+      "latency_max_seconds": 2.8980074133723974
+    },
+    {
+      "concurrency": 4,
+      "round": 2,
+      "results": [
+        {
+          "seconds": 2.7456677351146936,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 3,
+            "elapsed_seconds": 1.209032594,
+            "ttft_seconds": 0.169226276
+          }
+        },
+        {
+          "seconds": 2.8104569986462593,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 3,
+            "elapsed_seconds": 1.209032594,
+            "ttft_seconds": 0.169226276
+          }
+        },
+        {
+          "seconds": 2.7455209512263536,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 3,
+            "elapsed_seconds": 1.209032594,
+            "ttft_seconds": 0.169226276
+          }
+        },
+        {
+          "seconds": 1.5076614283025265,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 1,
+            "elapsed_seconds": 1.36524488,
+            "ttft_seconds": 0.257084863
+          }
+        }
+      ],
+      "successes": 4,
+      "output_tokens": 512,
+      "wall_seconds": 2.812346613034606,
+      "aggregate_output_tok_s": 182.05437325079097,
+      "latency_p50_seconds": 2.7455943431705236,
+      "latency_max_seconds": 2.8104569986462593
+    },
+    {
+      "concurrency": 8,
+      "round": 0,
+      "results": [
+        {
+          "seconds": 3.2716056164354086,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage, his life's purpose fulfilled by the sea, but one day, he felt a strange pull that led him to the island.\n\nAs he stepped onto the shore, the air was thick with the scent of salt and pine, and the trees seemed to hold their breath. The jungle was alive",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.359366681,
+            "ttft_seconds": 0.169171715
+          }
+        },
+        {
+          "seconds": 3.3964365422725677,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage, his life's purpose fulfilled by the sea, but one day, he felt a strange pull that led him to the island.\n\nAs he stepped onto the shore, the air was thick with the scent of salt and pine, and the trees seemed to hold their breath. The jungle was alive",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.359366681,
+            "ttft_seconds": 0.169171715
+          }
+        },
+        {
+          "seconds": 3.336075760424137,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage, his life's purpose fulfilled by the sea, but one day, he felt a strange pull that led him to the island.\n\nAs he stepped onto the shore, the air was thick with the scent of salt and pine, and the trees seemed to hold their breath. The jungle was alive",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.359366681,
+            "ttft_seconds": 0.169171715
+          }
+        },
+        {
+          "seconds": 3.4549510031938553,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage, his life's purpose fulfilled by the sea, but one day, he felt a strange pull that led him to the island.\n\nAs he stepped onto the shore, the air was thick with the scent of salt and pine, and the trees seemed to hold their breath. The jungle was alive",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.359366681,
+            "ttft_seconds": 0.169171715
+          }
+        },
+        {
+          "seconds": 3.3346904162317514,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage, his life's purpose fulfilled by the sea, but one day, he felt a strange pull that led him to the island.\n\nAs he stepped onto the shore, the air was thick with the scent of salt and pine, and the trees seemed to hold their breath. The jungle was alive",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.359366681,
+            "ttft_seconds": 0.169171715
+          }
+        },
+        {
+          "seconds": 1.8877832107245922,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage with his crew, navigating the treacherous waters of the South Pacific, when he stumbled upon this island.\n\nThe island was unlike anything he had ever seen. Towering trees stretched high above, their leaves shimmering like silver in the sunlight. The air was thick with the scent of damp",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 1,
+            "elapsed_seconds": 1.677590758,
+            "ttft_seconds": 0.265789522
+          }
+        },
+        {
+          "seconds": 3.393122171983123,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage, his life's purpose fulfilled by the sea, but one day, he felt a strange pull that led him to the island.\n\nAs he stepped onto the shore, the air was thick with the scent of salt and pine, and the trees seemed to hold their breath. The jungle was alive",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.359366681,
+            "ttft_seconds": 0.169171715
+          }
+        },
+        {
+          "seconds": 3.273576959967613,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 33,
+            "total_tokens": 161
+          },
+          "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage, his life's purpose fulfilled by the sea, but one day, he felt a strange pull that led him to the island.\n\nAs he stepped onto the shore, the air was thick with the scent of salt and pine, and the trees seemed to hold their breath. The jungle was alive",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.359366681,
+            "ttft_seconds": 0.169171715
+          }
+        }
+      ],
+      "successes": 8,
+      "output_tokens": 1024,
+      "wall_seconds": 3.45850807800889,
+      "aggregate_output_tok_s": 296.081424967939,
+      "latency_p50_seconds": 3.3353830883279443,
+      "latency_max_seconds": 3.4549510031938553
+    },
+    {
+      "concurrency": 8,
+      "round": 1,
+      "results": [
+        {
+          "seconds": 3.4179234728217125,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.405545036,
+            "ttft_seconds": 0.213523496
+          }
+        },
+        {
+          "seconds": 3.2971172090619802,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.405545036,
+            "ttft_seconds": 0.213523496
+          }
+        },
+        {
+          "seconds": 3.363799111917615,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.405545036,
+            "ttft_seconds": 0.213523496
+          }
+        },
+        {
+          "seconds": 3.4673654176294804,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.405545036,
+            "ttft_seconds": 0.213523496
+          }
+        },
+        {
+          "seconds": 1.88839116320014,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 1,
+            "elapsed_seconds": 1.680026611,
+            "ttft_seconds": 0.28582662
+          }
+        },
+        {
+          "seconds": 3.2959944400936365,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.405545036,
+            "ttft_seconds": 0.213523496
+          }
+        },
+        {
+          "seconds": 3.365768088027835,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.405545036,
+            "ttft_seconds": 0.213523496
+          }
+        },
+        {
+          "seconds": 3.42233307659626,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 34,
+            "total_tokens": 162
+          },
+          "text": "The integers from 1 to 200, in order, separated by commas, are:\n\n1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 3",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.405545036,
+            "ttft_seconds": 0.213523496
+          }
+        }
+      ],
+      "successes": 8,
+      "output_tokens": 1024,
+      "wall_seconds": 3.4701836612075567,
+      "aggregate_output_tok_s": 295.0852461923205,
+      "latency_p50_seconds": 3.364783599972725,
+      "latency_max_seconds": 3.4673654176294804
+    },
+    {
+      "concurrency": 8,
+      "round": 2,
+      "results": [
+        {
+          "seconds": 3.1619080118834972,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.323715009,
+            "ttft_seconds": 0.147245671
+          }
+        },
+        {
+          "seconds": 3.198572911322117,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.323715009,
+            "ttft_seconds": 0.147245671
+          }
+        },
+        {
+          "seconds": 3.2790702786296606,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.323715009,
+            "ttft_seconds": 0.147245671
+          }
+        },
+        {
+          "seconds": 3.21868141554296,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.323715009,
+            "ttft_seconds": 0.147245671
+          }
+        },
+        {
+          "seconds": 3.28942465223372,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.323715009,
+            "ttft_seconds": 0.147245671
+          }
+        },
+        {
+          "seconds": 1.83531154692173,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 1,
+            "elapsed_seconds": 1.622837892,
+            "ttft_seconds": 0.2214879
+          }
+        },
+        {
+          "seconds": 3.253551162779331,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.323715009,
+            "ttft_seconds": 0.147245671
+          }
+        },
+        {
+          "seconds": 3.2330848164856434,
+          "usage": {
+            "completion_tokens": 128,
+            "prompt_tokens": 29,
+            "total_tokens": 157
+          },
+          "text": "Planting and growing a vegetable garden is a rewarding and sustainable way to enjoy fresh produce. Below are **20 detailed steps** to help you successfully plant and grow a vegetable garden, including tips for soil preparation, planting techniques, care, and harvesting.\n\n---\n\n### 1. **Choose a Suitable Location**\n   - **Sunlight**: Choose a spot with at least 6\u20138 hours of direct sunlight.\n   - **Well-drained soil**: Ensure the garden has good drainage to prevent waterlogging.\n\n---\n\n### 2. **Prepare the Soil**\n   - **Test soil pH**: Use a soil test kit to determine the pH",
+          "finish_reason": "length",
+          "engine": {
+            "backend": "native-cuda-f16",
+            "batch_size": 7,
+            "elapsed_seconds": 1.323715009,
+            "ttft_seconds": 0.147245671
+          }
+        }
+      ],
+      "successes": 8,
+      "output_tokens": 1024,
+      "wall_seconds": 3.2925995476543903,
+      "aggregate_output_tok_s": 311.00046792191466,
+      "latency_p50_seconds": 3.2258831160143018,
+      "latency_max_seconds": 3.28942465223372
+    }
+  ],
+  "correctness": {
+    "known_model_error": {
+      "seconds": 0.32096648029983044,
+      "usage": {
+        "completion_tokens": 2,
+        "prompt_tokens": 26,
+        "total_tokens": 28
+      },
+      "text": "2",
+      "finish_reason": "stop",
+      "engine": {
+        "backend": "native-cuda-f16",
+        "batch_size": 1,
+        "elapsed_seconds": 0.158812975,
+        "ttft_seconds": 0.150869627
+      }
+    },
+    "arithmetic": {
+      "seconds": 0.3510052803903818,
+      "usage": {
+        "completion_tokens": 9,
+        "prompt_tokens": 20,
+        "total_tokens": 29
+      },
+      "text": "2 + 2 = 4.",
+      "finish_reason": "stop",
+      "engine": {
+        "backend": "native-cuda-f16",
+        "batch_size": 1,
+        "elapsed_seconds": 0.178284473,
+        "ttft_seconds": 0.115462681
+      }
+    },
+    "capital": {
+      "seconds": 0.37800916470587254,
+      "usage": {
+        "completion_tokens": 8,
+        "prompt_tokens": 22,
+        "total_tokens": 30
+      },
+      "text": "The capital of France is Paris.",
+      "finish_reason": "stop",
+      "engine": {
+        "backend": "native-cuda-f16",
+        "batch_size": 1,
+        "elapsed_seconds": 0.180785802,
+        "ttft_seconds": 0.125739967
+      }
+    }
+  },
+  "passed": true,
+  "scope": "Same request workload as frozen vLLM. Separate time on shared production hardware; not simultaneous matched A/B.",
+  "warmup": {
+    "seconds": 1.4673326574265957,
+    "usage": {
+      "completion_tokens": 128,
+      "prompt_tokens": 33,
+      "total_tokens": 161
+    },
+    "text": "In the heart of the Pacific Ocean, where the sun kissed the horizon and the waves whispered secrets to the sea, a sailor named Elias found himself at the edge of an island that had long been forgotten. The island, hidden behind a dense jungle, was said to be a place of ancient wisdom and untouched beauty. Elias had been on a routine voyage with his crew, navigating the treacherous waters of the South Pacific, when he stumbled upon this island.\n\nThe island was unlike anything he had ever seen. Towering trees stretched high above, their leaves shimmering like silver in the sunlight. The air was thick with the scent of damp",
+    "finish_reason": "length",
+    "engine": {
+      "backend": "native-cuda-f16",
+      "batch_size": 1,
+      "elapsed_seconds": 1.289017476,
+      "ttft_seconds": 0.190167967
+    }
+  },
+  "summary": {
+    "1": {
+      "successes": 3,
+      "output_tokens": 384,
+      "wall_seconds": 4.404863214120269,
+      "aggregate_output_tok_s": 87.1763733250663
+    },
+    "4": {
+      "successes": 12,
+      "output_tokens": 1536,
+      "wall_seconds": 8.628458496183157,
+      "aggregate_output_tok_s": 178.01557493490378
+    },
+    "8": {
+      "successes": 24,
+      "output_tokens": 3072,
+      "wall_seconds": 10.221291286870837,
+      "aggregate_output_tok_s": 300.54911006654885
+    }
+  }
+}
