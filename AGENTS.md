@@ -1,3 +1,66 @@
+# DGX Spark fork: governing instructions
+
+This section governs this fork. It supersedes conflicting machine, scope, API,
+model, and performance requirements in the inherited instructions below.
+The inherited instructions remain a reference for unchanged GB300 code.
+
+## Mission and scope
+
+Build a complete Rust/CUDA inference engine for NVIDIA GB10 DGX Sparks.
+Support one host first, then two or more hosts with real distributed model execution.
+Multiple independent replicas do not prove that a model can span hosts.
+Preserve upstream history, attribution, crate names, numerical checks, and useful specifications.
+Read `docs/spark-port.md` before planning implementation.
+
+## Hardware and production
+
+Replace GB300-specific assumptions through measured GB10 implementations.
+Changing an architecture flag does not establish instruction or numerical compatibility.
+Detect and validate hardware before allocations; fail clearly on unsupported devices.
+Use GB10 unified-memory budgets: CPU offload consumes the same physical memory pool.
+Treat upstream UUIDs, HBM/Grace tiers, RTX sidecars, CPU flags, and local paths as source-machine details.
+They are not Spark deployment requirements. Cluster discovery and topology settings are allowed.
+
+Use isolated worktrees and endpoints. Keep production serving throughout bounded small-model trials.
+Check current headroom and service health before each GPU trial.
+Stop experiments if production latency, errors, or memory breach the recorded limits.
+Preserve stable artifacts and stop only experimental services during rollback.
+Full production-model replacement requires a separately qualified deployment and rollback path.
+Never infer permission to interrupt production from this fork's existence.
+
+## Evaluation and release
+
+Optimize aggregate output tokens/second at concurrency 4 and 8.
+Report per-request latency, time to first token, errors, and completed output counts too.
+Protect evaluators, references, holdouts, and production controls from candidate edits.
+Record exact model revision, precision, token workload, cache state, node count, and hardware.
+Reject shortened outputs, failed requests, or numerical/quality regressions as throughput wins.
+Repeat candidate/baseline measurements; retain reproducible gains without material regression at either concurrency.
+
+Preserve the selected checkpoint's numerical and native context semantics.
+Document native limits and the separately validated serving limit; reject over-limit requests explicitly.
+The inherited GB300-specific 500k context floor is not a small-model benchmark requirement.
+Small-model success does not establish full DeepSeek compatibility, context capacity, or speed.
+Verify the exact intended DeepSeek architecture, checkpoint and precision before claiming support.
+
+Preserve chat completions, Responses, streaming, tools, cancellation, and request accounting.
+Qualify public API behavior through the existing gateway, including background polling and continuation.
+Publish API gaps explicitly; never label an incomplete API as a drop-in replacement.
+Keep numerical, protocol, distributed-failure, sustained-load and quality gates independent of speed scoring.
+Run test/benchmark cycles through `scripts/run_test_cycle.sh`, capped at 300 seconds.
+Documentation-only changes require path/link review, not GPU allocation.
+Keep unmeasured results marked unmeasured. Do not run unattended research until bounded supervised trials pass.
+
+## Public repository hygiene
+
+Commit portable code, synthetic workloads and sanitized experiment receipts.
+Keep credentials, client traffic, production configs, checkpoint files and private topology out of this public fork.
+Preserve the upstream license situation; add no license for inherited code without confirmed permission.
+
+---
+
+# Inherited upstream instructions (GB300 reference)
+
 # AGENTS.md — dgx-station-autoresearch
 
 ## Mission

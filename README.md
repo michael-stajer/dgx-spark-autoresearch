@@ -1,3 +1,26 @@
+# DGX Spark autoresearch — development fork
+
+This fork targets a Rust/CUDA inference engine for **one or more NVIDIA DGX Sparks (GB10)**.
+Our primary objective is aggregate output tokens/second at **4 and 8 concurrent requests**.
+The intended release is a practical replacement for an existing inference backend, with compatible APIs and verified model quality.
+
+**Status: port not implemented.** The inherited engine targets a single GB300.
+GB10 kernels, multi-host inference, and Spark performance remain unvalidated.
+The upstream benchmark table below describes the author's GB300, not this fork.
+No Spark installation or production replacement command is available yet.
+
+- Upstream: [tobi/dgx-station-autoresearch](https://github.com/tobi/dgx-station-autoresearch).
+- Fork point: `2e01bffde7901b268d0de495e5a6192e9156abdb`.
+- Start here: [Spark port and release gates](docs/spark-port.md).
+- Contributor instructions: [AGENTS.md](AGENTS.md).
+
+We retain upstream history and attribution. The inspected revision has no license file.
+Resolve upstream reuse and distribution terms before publishing release artifacts or assigning a license to inherited code.
+
+---
+
+The original upstream README follows. Its machine assumptions and results describe the GB300 implementation.
+
 # dgx-station-autoresearch
 
 Autoresearched Rust LLM inference providers for worthwhile models, built for a
