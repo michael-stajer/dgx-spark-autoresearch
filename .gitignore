@@ -1,5 +1,4 @@
 /target
-Cargo.lock
 results/*
 !results/.gitkeep
 !results/latest.md

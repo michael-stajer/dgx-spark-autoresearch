@@ -113,4 +113,9 @@ check_expected_fail "RtxSidecarMuxBrokenOom"         specs/RtxSidecarMuxBrokenOo
 check_expected_fail "RtxSidecarMuxBrokenKillBusy"    specs/RtxSidecarMuxBrokenKillBusy.cfg      specs/RtxSidecarMux.tla       12 invariant
 check_expected_fail "RtxSidecarMuxBrokenGpuMix"      specs/RtxSidecarMuxBrokenGpuMix.cfg        specs/RtxSidecarMux.tla       12 invariant
 
-echo "=== All 21 specs (14 modules + 7 liveness) + 24 mutation checks verified ==="
+
+# Spark native benchmark adapter: bounded permits and eventual release.
+check_pass "SparkBatch" specs/SparkBatch.cfg specs/SparkBatch.tla 1
+check_expected_fail "SparkBatchCapacity" specs/SparkBatchBrokenCapacity.cfg specs/SparkBatch.tla 12 invariant
+check_expected_fail "SparkBatchRelease" specs/SparkBatchBrokenRelease.cfg specs/SparkBatch.tla 13 liveness
+echo "=== All 22 specs (15 modules + 7 liveness) + 26 mutation checks verified ==="

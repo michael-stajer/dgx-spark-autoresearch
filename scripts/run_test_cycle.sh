@@ -10,6 +10,12 @@ if ! [[ "$RAW_CAP" =~ ^[1-9][0-9]{0,2}$ ]] || (( RAW_CAP > 300 )); then
 fi
 export MAX_CYCLE_SECONDS="$RAW_CAP"
 
+# Spark commands keep the caller's device visibility and never inherit GB300 ATS.
+if [[ "${1:-}" == "--spark-command" ]]; then
+  shift
+  exec python3 "$(dirname "${BASH_SOURCE[0]}")/spark_cycle.py" "$@"
+fi
+
 # Fixed GB300 hardware safety invariants (not user configuration).
 export CUDA_VISIBLE_DEVICES="GPU-266a22fe-380a-3200-afa4-40faf996ff4a"
 export CUDA_DEVICE_MODALITY="ATS"

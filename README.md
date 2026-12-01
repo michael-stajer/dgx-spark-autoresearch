@@ -4,10 +4,12 @@ This fork targets a Rust/CUDA inference engine for **one or more NVIDIA DGX Spar
 Our primary objective is aggregate output tokens/second at **4 and 8 concurrent requests**.
 The intended release is a practical replacement for an existing inference backend, with compatible APIs and verified model quality.
 
-**Status: port not implemented.** The inherited engine targets a single GB300.
-GB10 kernels, multi-host inference, and Spark performance remain unvalidated.
+**Status: native GB10 Qwen provider implemented; qualification receipts are included.**
+The new `spark-qwen` provider runs Qwen3-0.6B generation through native SM121 CUDA and Rust.
+See [build, tests and benchmark commands](docs/spark-qwen.md).
+The inherited DeepSeek engine still targets a single GB300.
+GB10 DeepSeek, multi-host inference and production API substitution remain unimplemented.
 The upstream benchmark table below describes the author's GB300, not this fork.
-No Spark installation or production replacement command is available yet.
 
 - Upstream: [tobi/dgx-station-autoresearch](https://github.com/tobi/dgx-station-autoresearch).
 - Fork point: `2e01bffde7901b268d0de495e5a6192e9156abdb`.
