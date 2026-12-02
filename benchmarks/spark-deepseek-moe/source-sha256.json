@@ -1,0 +1,14 @@
+{
+  "experiments/deepseek-experts/reference.py": "f8fc1339d337e86613add1571721c683324a721f3ab25ac7fcf0a53435585e04",
+  "experiments/deepseek-experts/Cargo.toml": "7fff7c715989175b7233b9fe9f6b913be191a9cee11520bcc87202080bed92e1",
+  "experiments/deepseek-experts/build.rs": "8a749dd304e59ea035842e97f313cb61eb86cd8f70e76e96b0188cb791c01a56",
+  "experiments/deepseek-experts/Cargo.lock": "b516f5759f4b79b65e09389955dd1a5047f982c3c28c1626eb44e00c60983d77",
+  "experiments/deepseek-experts/moe_reference.py": "d2d74d5e4162679c06f53688e314aa86f0b01c64e80a6a99ec2ef3c2a9b85010",
+  "experiments/deepseek-experts/gate_reference.py": "8b6841ff62ec25ecdb58eadb31f79363a43624c0749e69e5b5a19414d0e47c15",
+  "experiments/deepseek-experts/README.md": "71031e141c4527670e23ce1348a5817ed0e109d353a9ba9e58d056126040d13b",
+  "experiments/deepseek-experts/distributed_reference.py": "7a9472469bedf8059ea7bc282035b8646b5bdb911a5381bf7beaa7cc9fa66ceb",
+  "experiments/deepseek-experts/.gitignore": "306fd52e74fca6746e12acc750f232de15e71da917756a1270d74c91f5eb7368",
+  "experiments/deepseek-experts/csrc/experts.cu": "fb743ff91fd5e4c48ea8df1a73cf5a56430e09a3f6331354ca08af16eae2d66a",
+  "experiments/deepseek-experts/src/main.rs": "aeed7d7224818aa029f165d88897f9ebdcac7d3f2e814c4b81a7917f67957648",
+  "experiments/deepseek-experts/src/moe.rs": "19df902a7c0a3d8cc0c3306e12631a487069da5adc99556dbe80dced04842326"
+}

@@ -1,0 +1,17 @@
+{
+  "status": "pass",
+  "cases": 12,
+  "output_values": 33904,
+  "invalid_inputs": 7,
+  "max_route_weight_error": 2.9802322387695312e-08,
+  "complete_moe_outputs": "exact independent BF16/FP32 outputs",
+  "gate_projection": "exact scalar FP32 accumulation of BF16 inputs/weights",
+  "oracle_mutations_detected": {
+    "hash_ignores_bias": true
+  },
+  "reference_sha256": "8b6841ff62ec25ecdb58eadb31f79363a43624c0749e69e5b5a19414d0e47c15",
+  "binary_sha256": "7edd81ca9159b77ebb136a12b701b2b6a85cd3d5169f989fe4780fb297a72534",
+  "synthetic_complete_moe": true,
+  "real_checkpoint": false,
+  "full_model": false
+}

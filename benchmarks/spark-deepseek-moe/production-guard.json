@@ -1,0 +1,1 @@
+{"status": "pass", "production_unchanged": true, "head_samples": 259, "worker_samples": 37, "head_min_available_gib": 20.75543212890625, "worker_min_available_gib": 23.905914306640625, "max_engine_health_seconds": 0.002341967076063156, "cycle_deadline_seconds": 300, "abort_when_engine_busy": true, "transport_request_limit_bytes": 2097152, "transport_total_limit_bytes": 25165824}
