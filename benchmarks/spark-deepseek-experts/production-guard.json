@@ -1,0 +1,17 @@
+{
+  "status": "pass",
+  "production_fingerprints_unchanged": true,
+  "samples": 70,
+  "minimum_available_gib": 20.636066436767578,
+  "maximum_engine_health_seconds": 0.0014007221907377243,
+  "guard_limits": {
+    "start_head_available_gib": 16,
+    "start_worker_available_gib": 12,
+    "minimum_available_gib": 12,
+    "health_seconds": 2,
+    "deadline_seconds": 300,
+    "cpu_quota_percent": 200,
+    "unit_memory_limit_gib": 6
+  },
+  "scope": "single-host synthetic expert; no model TPS measured"
+}
