@@ -128,3 +128,13 @@ Moving per-row validation to the inference worker restored complete batches with
 The final provider retains the original 5 ms collection window.
 Reference/API checks and production coexistence passed in both accepted repeats.
 See [sanitized receipts](../benchmarks/spark-qwen/qualification.json).
+
+## Whole-step graph research result
+
+A later bounded experiment captures the complete step over fixed buffers, with cache position read from device memory.
+It preserves operation order, precision and exact output comparisons.
+Repeated HTTP matrices improve aggregate throughput by 3.63% at four requests and 3.54% at eight versus the layer-graph build.
+Rates are about 484 / 961 tokens/sec; the historical vLLM targets remain higher.
+All 117 complete-response comparisons match, and production coexistence checks pass.
+See [the experiment and limitations](../benchmarks/spark-qwen/whole-step-graphs-20261202/README.md).
+This remains a small-model research result, with no production deployment or distributed/DeepSeek qualification.

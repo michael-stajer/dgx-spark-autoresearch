@@ -209,7 +209,8 @@ extern "C" int sq_device_info(int* major, int* minor, size_t* free_b, size_t* to
 // Each request owns [capacity, nkv, 128] K and V storage for each layer.
 // Equal-length requests advance together. No cache sharing or eviction in this baseline.
 __global__ void qk_cache_kernel(uint16_t* qkv, const uint16_t* qw, const uint16_t* kw,
-    uint16_t* kc, uint16_t* vc, int pos, int cap, int nq, int nkv, float theta) {
+    uint16_t* kc, uint16_t* vc, int pos, int cap, int nq, int nkv, float theta, const uint32_t* current_pos = nullptr) {
+    if (current_pos) pos = int(*current_pos);
     int h=blockIdx.x, b=blockIdx.y, t=threadIdx.x;
     int stride=(nq+2*nkv)*128;
     uint16_t* x=qkv+b*stride+h*128;
@@ -242,8 +243,14 @@ extern "C" int sq_qk_cache(uint16_t* qkv,const uint16_t* qw,const uint16_t* kw,
     qk_cache_kernel<<<dim3(nq+nkv,b),64,0,static_cast<cudaStream_t>(st)>>>(qkv,qw,kw,kc,vc,pos,cap,nq,nkv,theta);
     return int(cudaGetLastError());
 }
+extern "C" int sq_qk_cache_position(uint16_t* qkv,const uint16_t* qw,const uint16_t* kw,
+    uint16_t* kc,uint16_t* vc,int b,const uint32_t* pos,int cap,int nq,int nkv, float theta, sq_stream_t st) {
+    qk_cache_kernel<<<dim3(nq+nkv,b),64,0,static_cast<cudaStream_t>(st)>>>(qkv,qw,kw,kc,vc,0,cap,nq,nkv,theta,pos);
+    return int(cudaGetLastError());
+}
 __global__ void cache_attention_kernel(const uint16_t* qkv,const uint16_t* kc,const uint16_t* vc,
-    uint16_t* out,int pos,int cap,int nq,int nkv) {
+    uint16_t* out,int pos,int cap,int nq,int nkv,const uint32_t* current_pos = nullptr) {
+    if (current_pos) pos = int(*current_pos);
     int h=blockIdx.x,b=blockIdx.y,lane=threadIdx.x,kvh=h/(nq/nkv);
     const uint16_t* q=qkv+(size_t(b)*(nq+2*nkv)+h)*128;
     float v[4],acc[4]={0,0,0,0};
@@ -263,6 +270,11 @@ __global__ void cache_attention_kernel(const uint16_t* qkv,const uint16_t* kc,co
 extern "C" int sq_attention(const uint16_t* qkv,const uint16_t* kc,const uint16_t* vc,
     uint16_t* out,int b,int pos,int cap,int nq,int nkv,sq_stream_t st) {
     cache_attention_kernel<<<dim3(nq,b),32,0,static_cast<cudaStream_t>(st)>>>(qkv,kc,vc,out,pos,cap,nq,nkv);
+    return int(cudaGetLastError());
+}
+extern "C" int sq_attention_position(const uint16_t* qkv,const uint16_t* kc,const uint16_t* vc,
+    uint16_t* out,int b,const uint32_t* pos,int cap,int nq,int nkv,sq_stream_t st) {
+    cache_attention_kernel<<<dim3(nq,b),32,0,static_cast<cudaStream_t>(st)>>>(qkv,kc,vc,out,0,cap,nq,nkv,pos);
     return int(cudaGetLastError());
 }
 // Last projection accumulates to F32, as required by the FP16 Qwen comparison.
