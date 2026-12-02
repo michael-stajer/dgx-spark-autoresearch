@@ -252,3 +252,53 @@ extern "C" int sq_logits(sq_cublas_t h,const uint16_t* a,const uint16_t* w,float
     return int(cublasGemmEx(static_cast<cublasHandle_t>(h),CUBLAS_OP_T,CUBLAS_OP_N,n,m,k,
         &alpha,w,CUDA_R_16F,k,a,CUDA_R_16F,k,&beta,c,CUDA_R_32F,n,CUBLAS_COMPUTE_32F,CUBLAS_GEMM_DEFAULT_TENSOR_OP));
 }
+
+// Exact greedy selection over F32 logits. Ties choose the smallest token ID.
+// Any nonfinite input poisons the whole row, matching the host-side contract.
+__device__ void select_reduce(float &score, unsigned &id, unsigned &bad) {
+    for (int d=16;d;d/=2) {
+        float other=__shfl_down_sync(0xffffffff,score,d);
+        unsigned oi=__shfl_down_sync(0xffffffff,id,d);
+        bad |= __shfl_down_sync(0xffffffff,bad,d);
+        if (other>score || (other==score && oi<id)) { score=other;id=oi; }
+    }
+}
+__global__ void select_partial(const float* x,float* scores,unsigned* ids,int cols,int parts) {
+    int row=blockIdx.y,part=blockIdx.x,t=threadIdx.x;
+    float best=-INFINITY; unsigned id=0xffffffff,bad=0;
+    for (int k=part*1024+t;k<cols && k<(part+1)*1024;k+=256) {
+        float v=x[(size_t)row*cols+k];bad |= !isfinite(v);
+        if(v>best || (v==best && unsigned(k)<id)) {best=v;id=k;}
+    }
+    select_reduce(best,id,bad);
+    __shared__ float sv[8];__shared__ unsigned si[8],sb[8];
+    if((t&31)==0) {sv[t/32]=best;si[t/32]=id;sb[t/32]=bad;}
+    __syncthreads();
+    if(t<32) {
+        best=t<8?sv[t]:-INFINITY;id=t<8?si[t]:0xffffffff;bad=t<8?sb[t]:0;
+        select_reduce(best,id,bad);
+        if(t==0) {scores[row*parts+part]=best;ids[row*parts+part]=bad?0xffffffff:id;}
+    }
+}
+__global__ void select_final(const float* scores,const unsigned* ids,unsigned* out,int parts) {
+    int row=blockIdx.x,t=threadIdx.x;float best=-INFINITY;unsigned id=0xffffffff,bad=0;
+    for(int k=t;k<parts;k+=256) {
+        unsigned oi=ids[row*parts+k];float v=scores[row*parts+k];bad |= oi==0xffffffff;
+        if(v>best || (v==best && oi<id)) {best=v;id=oi;}
+    }
+    select_reduce(best,id,bad);
+    __shared__ float sv[8];__shared__ unsigned si[8],sb[8];
+    if((t&31)==0) {sv[t/32]=best;si[t/32]=id;sb[t/32]=bad;}
+    __syncthreads();
+    if(t<32) {
+        best=t<8?sv[t]:-INFINITY;id=t<8?si[t]:0xffffffff;bad=t<8?sb[t]:0;
+        select_reduce(best,id,bad);if(t==0) out[row]=bad?0xffffffff:id;
+    }
+}
+extern "C" int sq_argmax_f32(const float* x,float* scores,unsigned* ids,unsigned* out,int rows,int cols,sq_stream_t st) {
+    if(rows<1 || rows>8 || cols<1) return -1;
+    int parts=(cols+1023)/1024;auto stream=static_cast<cudaStream_t>(st);
+    select_partial<<<dim3(parts,rows),256,0,stream>>>(x,scores,ids,cols,parts);
+    auto err=cudaGetLastError();if(err!=cudaSuccess)return int(err);
+    select_final<<<rows,256,0,stream>>>(scores,ids,out,parts);return int(cudaGetLastError());
+}

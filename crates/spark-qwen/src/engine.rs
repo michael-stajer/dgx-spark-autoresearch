@@ -103,6 +103,9 @@ pub struct Engine {
     gu: DeviceBuf<u16>,
     sw: DeviceBuf<u16>,
     logits: DeviceBuf<f32>,
+    selection: DeviceBuf<u32>,
+    selection_scores: DeviceBuf<f32>,
+    selection_ids: DeviceBuf<u32>,
     pub hardware: Value,
     pub weight_bytes: usize,
 }
@@ -223,6 +226,9 @@ impl Engine {
             gu: DeviceBuf::alloc(8 * 2 * I)?,
             sw: DeviceBuf::alloc(8 * I)?,
             logits: DeviceBuf::alloc(8 * VOCAB)?,
+            selection: DeviceBuf::alloc(8)?,
+            selection_scores: DeviceBuf::alloc(8 * VOCAB.div_ceil(1024))?,
+            selection_ids: DeviceBuf::alloc(8 * VOCAB.div_ceil(1024))?,
         })
     }
     pub fn tokenize(&self, text: &str) -> Result<Vec<u32>> {
@@ -236,7 +242,7 @@ impl Engine {
             .get_ids()
             .to_vec())
     }
-    fn step(&mut self, ids: &[u32], pos: usize, output: bool) -> Result<Vec<f32>> {
+    fn step(&mut self, ids: &[u32], pos: usize, output: bool) -> Result<Vec<u32>> {
         ensure!(
             ids.len() <= 8 && pos < CAP && ids.iter().all(|&x| (x as usize) < VOCAB),
             "step bounds"
@@ -417,9 +423,27 @@ impl Engine {
                 "logits",
             )?;
         }
-        let mut logits = vec![0.; ids.len() * VOCAB];
-        self.logits.copy_to_host(&mut logits, &self.stream)?;
-        Ok(logits)
+        check(
+            unsafe {
+                cuda::sq_argmax_f32(
+                    self.logits.as_ptr(),
+                    self.selection_scores.as_mut_ptr(),
+                    self.selection_ids.as_mut_ptr(),
+                    self.selection.as_mut_ptr(),
+                    b,
+                    VOCAB as i32,
+                    st,
+                )
+            },
+            "finite argmax",
+        )?;
+        let mut next = vec![0u32; ids.len()];
+        self.selection.copy_to_host(&mut next, &self.stream)?;
+        ensure!(
+            next.iter().all(|&id| (id as usize) < VOCAB),
+            "nonfinite logits"
+        );
+        Ok(next)
     }
     pub fn generate(&mut self, prompts: &[String], max: usize, ignore_eos: bool) -> Result<Value> {
         ensure!(
@@ -458,14 +482,7 @@ impl Engine {
             for t in 0..max {
                 let mut next = Vec::new();
                 for r in 0..rows.len() {
-                    let slice = &logits[r * VOCAB..(r + 1) * VOCAB];
-                    ensure!(slice.iter().all(|x| x.is_finite()), "nonfinite logits");
-                    let mut id = 0;
-                    for k in 1..VOCAB {
-                        if slice[k] > slice[id] {
-                            id = k;
-                        }
-                    }
+                    let id = logits[r] as usize;
                     next.push(id as u32);
                     if !done[r] {
                         tokens[r].push(id as u32);

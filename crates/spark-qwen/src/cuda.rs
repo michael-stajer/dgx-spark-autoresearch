@@ -11,6 +11,15 @@ pub type sq_stream_t = *mut c_void;
 pub type sq_cublas_t = *mut c_void;
 
 unsafe extern "C" {
+    pub fn sq_argmax_f32(
+        x: *const f32,
+        scores: *mut f32,
+        ids: *mut u32,
+        out: *mut u32,
+        rows: i32,
+        cols: i32,
+        st: sq_stream_t,
+    ) -> i32;
     pub fn sq_cuda_malloc(ptr: *mut *mut c_void, bytes: usize) -> i32;
     pub fn sq_cuda_free(ptr: *mut c_void) -> i32;
     pub fn sq_cuda_memcpy_h2d(
@@ -250,5 +259,81 @@ impl<T> Drop for DeviceBuf<T> {
                 let _ = sq_cuda_free(self.ptr.cast());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    #[test]
+    fn exact_selection_ties_boundaries_and_nonfinite() -> Result<()> {
+        enforce_gb10_guard()?;
+        let st = CudaStream::new()?;
+        for cols in [1usize, 31, 256, 1024, 1025, 151936] {
+            for rows in [1usize, 4, 8] {
+                let mut x: Vec<f32> = (0..rows * cols)
+                    .map(|i| ((i * 37) % 101) as f32 - 50.)
+                    .collect();
+                for row in 0..rows {
+                    x[row * cols + cols - 1] = 100.;
+                    x[row * cols + cols / 2] = 100.;
+                }
+                let parts = cols.div_ceil(1024);
+                let mut input = DeviceBuf::alloc(x.len())?;
+                let mut scores = DeviceBuf::alloc(rows * parts)?;
+                let mut ids = DeviceBuf::alloc(rows * parts)?;
+                let mut out = DeviceBuf::alloc(rows)?;
+                let mut run = |x: &[f32]| -> Result<Vec<u32>> {
+                    input.copy_from_host(x, &st)?;
+                    check(
+                        unsafe {
+                            sq_argmax_f32(
+                                input.as_ptr(),
+                                scores.as_mut_ptr(),
+                                ids.as_mut_ptr(),
+                                out.as_mut_ptr(),
+                                rows as i32,
+                                cols as i32,
+                                st.raw(),
+                            )
+                        },
+                        "selection test",
+                    )?;
+                    let mut result = vec![0; rows];
+                    out.copy_to_host(&mut result, &st)?;
+                    Ok(result)
+                };
+                let reference = |x: &[f32]| -> Vec<u32> {
+                    x.chunks(cols)
+                        .map(|r| {
+                            if r.iter().any(|v| !v.is_finite()) {
+                                return u32::MAX;
+                            }
+                            let mut id = 0;
+                            for k in 1..r.len() {
+                                if r[k] > r[id] {
+                                    id = k;
+                                }
+                            }
+                            id as u32
+                        })
+                        .collect()
+                };
+                assert_eq!(run(&x)?, reference(&x));
+                x.fill(-0.);
+                x[cols - 1] = 0.;
+                assert_eq!(run(&x)?, reference(&x));
+                x.fill(-f32::MAX);
+                assert_eq!(run(&x)?, reference(&x));
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    for offset in [0, cols / 2, cols - 1] {
+                        x.fill(-1.);
+                        x[(rows - 1) * cols + offset] = bad;
+                        assert_eq!(run(&x)?, reference(&x));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
