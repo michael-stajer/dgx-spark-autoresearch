@@ -125,3 +125,99 @@ cleanup:
     cudaFree(dx);cudaFree(dy);cudaFree(ds);return int(err);
 }
 
+// Shared expert uses E4M3 weights with 128x128 E8M0 scales, unlike routed FP4.
+__global__ void shared_projection(const uint8_t* a,const uint8_t* w,const uint8_t* sa,const uint8_t* sw,float* out,int rows,int n,int k) {
+    int idx=blockIdx.x*blockDim.x+threadIdx.x;if(idx>=rows*n)return;
+    int r=idx/n,c=idx%n;float total=0;
+    for(int block=0;block<k/128;block++){
+        float sum=0;
+        for(int j=0;j<128;j++){int q=block*128+j;sum+=fp8(a[r*k+q])*fp8(w[c*k+q]);}
+        float scale=ldexpf(1.f,int(sa[r*(k/128)+block])-127)*ldexpf(1.f,int(sw[(c/128)*(k/128)+block])-127);
+        total+=sum*scale;
+    }
+    out[idx]=bf(total);
+}
+extern "C" int shared_expert_fixture(const float* input,const uint8_t* w1,const uint8_t* s1,
+ const uint8_t* w3,const uint8_t* s3,const uint8_t* w2,const uint8_t* s2,float* output,int rows,int dim,int hidden) {
+    int count=0;cudaDeviceProp prop{};
+    if(cudaGetDeviceCount(&count)!=cudaSuccess || count!=1)return -1;
+    if(cudaGetDeviceProperties(&prop,0)!=cudaSuccess || prop.major!=12 || prop.minor!=1)return -2;
+    float *dx=nullptr,*dg=nullptr,*du=nullptr,*dm=nullptr,*dr=nullptr,*dy=nullptr;
+    uint8_t *da=nullptr,*dsa=nullptr,*dma=nullptr,*dms=nullptr,*dw1=nullptr,*dw2=nullptr,*dw3=nullptr,*ds1=nullptr,*ds2=nullptr,*ds3=nullptr;
+    cudaError_t err=cudaSuccess;
+    const int scales=hidden*dim/(128*128);
+    CHECK(cudaMalloc(&dx,rows*dim*sizeof(float)));CHECK(cudaMalloc(&dg,rows*hidden*sizeof(float)));CHECK(cudaMalloc(&du,rows*hidden*sizeof(float)));
+    CHECK(cudaMalloc(&dm,rows*hidden*sizeof(float)));CHECK(cudaMalloc(&dr,rows*sizeof(float)));CHECK(cudaMalloc(&dy,rows*dim*sizeof(float)));
+    CHECK(cudaMalloc(&da,rows*dim));CHECK(cudaMalloc(&dsa,rows*dim/128));CHECK(cudaMalloc(&dma,rows*hidden));CHECK(cudaMalloc(&dms,rows*hidden/128));
+    CHECK(cudaMalloc(&dw1,hidden*dim));CHECK(cudaMalloc(&dw3,hidden*dim));CHECK(cudaMalloc(&dw2,dim*hidden));
+    CHECK(cudaMalloc(&ds1,scales));CHECK(cudaMalloc(&ds3,scales));CHECK(cudaMalloc(&ds2,scales));
+    CHECK(cudaMemcpy(dx,input,rows*dim*sizeof(float),cudaMemcpyHostToDevice));
+    // Shared expert has no route weighting. Reuse the activation with an exact unit multiplier.
+    {float unit[8]={1,1,1,1,1,1,1,1};CHECK(cudaMemcpy(dr,unit,rows*sizeof(float),cudaMemcpyHostToDevice));}
+    CHECK(cudaMemcpy(dw1,w1,hidden*dim,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dw3,w3,hidden*dim,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dw2,w2,dim*hidden,cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpy(ds1,s1,scales,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(ds3,s3,scales,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(ds2,s2,scales,cudaMemcpyHostToDevice));
+    quantize<<<rows*dim/128,128>>>(dx,da,dsa,rows*dim/128);
+    shared_projection<<<(rows*hidden+127)/128,128>>>(da,dw1,dsa,ds1,dg,rows,hidden,dim);
+    shared_projection<<<(rows*hidden+127)/128,128>>>(da,dw3,dsa,ds3,du,rows,hidden,dim);
+    activation<<<(rows*hidden+127)/128,128>>>(dg,du,dr,dm,rows*hidden,hidden,10.f);
+    quantize<<<rows*hidden/128,128>>>(dm,dma,dms,rows*hidden/128);
+    shared_projection<<<(rows*dim+127)/128,128>>>(dma,dw2,dms,ds2,dy,rows,dim,hidden);
+    CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(output,dy,rows*dim*sizeof(float),cudaMemcpyDeviceToHost));
+cleanup:
+    cudaFree(dx);cudaFree(dg);cudaFree(du);cudaFree(dm);cudaFree(dr);cudaFree(dy);cudaFree(da);cudaFree(dsa);cudaFree(dma);cudaFree(dms);
+    cudaFree(dw1);cudaFree(dw2);cudaFree(dw3);cudaFree(ds1);cudaFree(ds2);cudaFree(ds3);return int(err);
+}
+__global__ void moe_sum(const float* parts,const float* shared,float* routed,float* output,int experts,int count) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count)return;
+    float sum=0;for(int e=0;e<experts;e++)sum+=parts[e*count+i];
+    routed[i]=sum;output[i]=bf(sum+shared[i]);
+}
+extern "C" int moe_sum_fixture(const float* parts,const float* shared,float* routed,float* output,int experts,int count) {
+    int devices=0;cudaDeviceProp prop{};
+    if(cudaGetDeviceCount(&devices)!=cudaSuccess || devices!=1)return -1;
+    if(cudaGetDeviceProperties(&prop,0)!=cudaSuccess || prop.major!=12 || prop.minor!=1)return -2;
+    float *dp=nullptr,*ds=nullptr,*dr=nullptr,*dy=nullptr;cudaError_t err=cudaSuccess;
+    CHECK(cudaMalloc(&dp,experts*count*sizeof(float)));CHECK(cudaMalloc(&ds,count*sizeof(float)));
+    CHECK(cudaMalloc(&dr,count*sizeof(float)));CHECK(cudaMalloc(&dy,count*sizeof(float)));
+    CHECK(cudaMemcpy(dp,parts,experts*count*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(ds,shared,count*sizeof(float),cudaMemcpyHostToDevice));
+    moe_sum<<<(count+127)/128,128>>>(dp,ds,dr,dy,experts,count);
+    CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(routed,dr,count*sizeof(float),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(output,dy,count*sizeof(float),cudaMemcpyDeviceToHost));
+cleanup:
+    cudaFree(dp);cudaFree(ds);cudaFree(dr);cudaFree(dy);return int(err);
+}
+__global__ void router_projection(const float* x,const float* w,float* logits,int rows,int dim) {
+    int idx=blockIdx.x*blockDim.x+threadIdx.x;if(idx>=rows*256)return;
+    int r=idx/256,e=idx%256;float sum=0;
+    for(int k=0;k<dim;k++)sum+=bf(x[r*dim+k])*bf(w[e*dim+k]);
+    logits[idx]=sum;
+}
+__global__ void router_select(const float* logits,const float* bias,const int32_t* hash_ids,int32_t* ids,float* weights,int hash) {
+    int row=blockIdx.x;if(threadIdx.x)return;
+    float scores[256],selection[256];
+    for(int e=0;e<256;e++){float x=logits[row*256+e];scores[e]=sqrtf(fmaxf(x,0.f)+log1pf(expf(-fabsf(x))));selection[e]=scores[e]+bias[e];}
+    float sum=0,chosen[6];
+    for(int k=0;k<6;k++){
+        int id;
+        if(hash)id=hash_ids[row*6+k];
+        else{float best=-INFINITY;id=0;for(int e=0;e<256;e++)if(selection[e]>best){best=selection[e];id=e;}selection[id]=-INFINITY;}
+        ids[row*6+k]=id;chosen[k]=scores[id];sum+=chosen[k];
+    }
+    for(int k=0;k<6;k++)weights[row*6+k]=chosen[k]*(1.5f/sum);
+}
+extern "C" int gate_fixture(const float* input,const float* weight,const float* bias,const int32_t* hash_ids,
+ float* logits,int32_t* ids,float* weights,int rows,int dim,int hash) {
+    int devices=0;cudaDeviceProp prop{};
+    if(cudaGetDeviceCount(&devices)!=cudaSuccess || devices!=1)return -1;
+    if(cudaGetDeviceProperties(&prop,0)!=cudaSuccess || prop.major!=12 || prop.minor!=1)return -2;
+    float *dx=nullptr,*dw=nullptr,*db=nullptr,*dl=nullptr,*dr=nullptr;int32_t *dh=nullptr,*di=nullptr;cudaError_t err=cudaSuccess;
+    CHECK(cudaMalloc(&dx,rows*dim*sizeof(float)));CHECK(cudaMalloc(&dw,256*dim*sizeof(float)));CHECK(cudaMalloc(&db,256*sizeof(float)));
+    CHECK(cudaMalloc(&dl,rows*256*sizeof(float)));CHECK(cudaMalloc(&dr,rows*6*sizeof(float)));CHECK(cudaMalloc(&di,rows*6*sizeof(int32_t)));CHECK(cudaMalloc(&dh,rows*6*sizeof(int32_t)));
+    CHECK(cudaMemcpy(dx,input,rows*dim*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dw,weight,256*dim*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(db,bias,256*sizeof(float),cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpy(dh,hash_ids,rows*6*sizeof(int32_t),cudaMemcpyHostToDevice));
+    router_projection<<<(rows*256+127)/128,128>>>(dx,dw,dl,rows,dim);
+    router_select<<<rows,1>>>(dl,db,dh,di,dr,hash);
+    CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());
+    CHECK(cudaMemcpy(logits,dl,rows*256*sizeof(float),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(ids,di,rows*6*sizeof(int32_t),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(weights,dr,rows*6*sizeof(float),cudaMemcpyDeviceToHost));
+cleanup:
+    cudaFree(dx);cudaFree(dw);cudaFree(db);cudaFree(dl);cudaFree(dr);cudaFree(dh);cudaFree(di);return int(err);
+}
