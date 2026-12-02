@@ -1,0 +1,460 @@
+{
+  "experiment": "Three guarded native-engine optimization candidates",
+  "checkpoint": "Qwen/Qwen3-0.6B",
+  "checkpoint_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "node_count": 1,
+  "max_output_tokens": 128,
+  "precision": "FP16 weights/activations/KV; FP32 accumulation/logits",
+  "identity": {
+    "baseline_source_revision": "7a3e1311d1522b5f137febfe65d881b07d4211cb",
+    "baseline_binary_sha256": "5b5a1b97050abd650f2db361606ad2ee9e1182a73fde596b9d99ca8b96112947",
+    "candidates": {
+      "candidate1": {
+        "changed_files": [
+          "crates/spark-qwen/csrc/qwen.cu"
+        ],
+        "source_sha256": "9f1f57e2754c91bf7fd8061ecbb2af061e545d733effe6441662ff11b07522d4",
+        "binary_sha256": "b4d3a3151afa0eb437ab5e8f9b311983bb3670e8a5963933aa3ae920ca194e64"
+      },
+      "candidate2": {
+        "changed_files": [
+          "crates/spark-qwen/csrc/qwen.cu"
+        ],
+        "source_sha256": "ab7aafacba935a304d5e990ae1c11c04d3f5998f37f078072db8764929396baf",
+        "binary_sha256": "47ca9b6dac29bb2b8f4c7562344b19d53adcdf8db66dfca255f0f12c985f853f"
+      },
+      "candidate3": {
+        "changed_files": [
+          "crates/spark-qwen/csrc/qwen.cu",
+          "crates/spark-qwen/src/cuda.rs",
+          "crates/spark-qwen/src/engine.rs"
+        ],
+        "source_sha256": {
+          "crates/spark-qwen/csrc/qwen.cu": "d01ece828a84766c0332c20104f8dfa5ec951d71310648d4a46e545568e46e78",
+          "crates/spark-qwen/src/cuda.rs": "ecf648a57fffb2799baf577420ddff812f750f74c5cf5d233d8191abd358f06d",
+          "crates/spark-qwen/src/engine.rs": "3a595ccbe42feb381a8928e6197d7a0a06679238b1ede9a444e70d234ee8ae69"
+        },
+        "binary_sha256": "eb2772bd1cb363022aef0b28f38e478d7ecda0bfe1b81bfd3953e477f53462dd"
+      }
+    }
+  },
+  "trials": {
+    "A1": {
+      "rates": {
+        "1": 100.93412621277014,
+        "4": 451.1286011970118,
+        "8": 893.5237825760616
+      },
+      "status": "pass",
+      "binary_sha256": "5b5a1b97050abd650f2db361606ad2ee9e1182a73fde596b9d99ca8b96112947",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 15,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 17.860225677490234,
+      "maximum_production_health_seconds": 0.0029873382300138474,
+      "http_time_to_first_token": "unmeasured; non-streaming HTTP adapter",
+      "latency_seconds": {
+        "1": {
+          "median": 1.2713482845574617,
+          "maximum": 1.2812101915478706
+        },
+        "4": {
+          "median": 1.1412329515442252,
+          "maximum": 1.1470181308686733
+        },
+        "8": {
+          "median": 1.151704840362072,
+          "maximum": 1.157687358558178
+        }
+      }
+    },
+    "B1": {
+      "rates": {
+        "1": 109.92263043888764,
+        "4": 427.7017914868151,
+        "8": 866.0562598647977
+      },
+      "status": "pass",
+      "binary_sha256": "b4d3a3151afa0eb437ab5e8f9b311983bb3670e8a5963933aa3ae920ca194e64",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 15,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 18.120311737060547,
+      "maximum_production_health_seconds": 0.003581533208489418,
+      "http_time_to_first_token": "unmeasured; non-streaming HTTP adapter",
+      "latency_seconds": {
+        "1": {
+          "median": 1.1701794601976871,
+          "maximum": 1.1779400277882814
+        },
+        "4": {
+          "median": 1.1265002461150289,
+          "maximum": 1.3460843414068222
+        },
+        "8": {
+          "median": 1.185575906187296,
+          "maximum": 1.197798790410161
+        }
+      }
+    },
+    "two-A1": {
+      "rates": {
+        "1": 100.28691699694053,
+        "4": 451.5554800913048,
+        "8": 896.2226137936857
+      },
+      "status": "pass",
+      "binary_sha256": "5b5a1b97050abd650f2db361606ad2ee9e1182a73fde596b9d99ca8b96112947",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 14,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 17.872146606445312,
+      "maximum_production_health_seconds": 0.002969115972518921,
+      "http_time_to_first_token": "unmeasured; non-streaming HTTP adapter",
+      "latency_seconds": {
+        "1": {
+          "median": 1.2841382566839457,
+          "maximum": 1.2895013596862555
+        },
+        "4": {
+          "median": 1.1380511978641152,
+          "maximum": 1.1472135242074728
+        },
+        "8": {
+          "median": 1.1496608592569828,
+          "maximum": 1.154427945613861
+        }
+      }
+    },
+    "two-B1": {
+      "rates": {
+        "1": 102.34460360315906,
+        "4": 448.15211549875744,
+        "8": 889.5929255973366
+      },
+      "status": "pass",
+      "binary_sha256": "47ca9b6dac29bb2b8f4c7562344b19d53adcdf8db66dfca255f0f12c985f853f",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 16,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 17.922500610351562,
+      "maximum_production_health_seconds": 0.0025438405573368073,
+      "http_time_to_first_token": "unmeasured; non-streaming HTTP adapter",
+      "latency_seconds": {
+        "1": {
+          "median": 1.25742844119668,
+          "maximum": 1.2645628433674574
+        },
+        "4": {
+          "median": 1.1478935852646828,
+          "maximum": 1.1550720389932394
+        },
+        "8": {
+          "median": 1.1560920216143131,
+          "maximum": 1.163751196116209
+        }
+      }
+    },
+    "three-A1": {
+      "rates": {
+        "1": 99.91223126735814,
+        "4": 451.4384884501117,
+        "8": 895.2829438437097
+      },
+      "status": "pass",
+      "binary_sha256": "5b5a1b97050abd650f2db361606ad2ee9e1182a73fde596b9d99ca8b96112947",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 16,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 17.865219116210938,
+      "maximum_production_health_seconds": 0.0031176935881376266,
+      "http_time_to_first_token": "unmeasured; non-streaming HTTP adapter",
+      "latency_seconds": {
+        "1": {
+          "median": 1.2878965139389038,
+          "maximum": 1.2966124843806028
+        },
+        "4": {
+          "median": 1.1397282257676125,
+          "maximum": 1.149248007684946
+        },
+        "8": {
+          "median": 1.1465501571074128,
+          "maximum": 1.1564985793083906
+        }
+      }
+    },
+    "three-B1": {
+      "rates": {
+        "1": 104.9796312391685,
+        "4": 466.67424378525567,
+        "8": 925.5106173059557
+      },
+      "status": "pass",
+      "binary_sha256": "eb2772bd1cb363022aef0b28f38e478d7ecda0bfe1b81bfd3953e477f53462dd",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 15,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 17.866329193115234,
+      "maximum_production_health_seconds": 0.00248543918132782,
+      "http_time_to_first_token": "unmeasured; non-streaming HTTP adapter",
+      "latency_seconds": {
+        "1": {
+          "median": 1.22535977140069,
+          "maximum": 1.2341115195304155
+        },
+        "4": {
+          "median": 1.1048768730834126,
+          "maximum": 1.10695562325418
+        },
+        "8": {
+          "median": 1.1096487641334534,
+          "maximum": 1.1195397265255451
+        }
+      }
+    },
+    "three-B2": {
+      "rates": {
+        "1": 103.96360836113494,
+        "4": 465.93710147479936,
+        "8": 923.9182281706948
+      },
+      "status": "pass",
+      "binary_sha256": "eb2772bd1cb363022aef0b28f38e478d7ecda0bfe1b81bfd3953e477f53462dd",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 14,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 17.872432708740234,
+      "maximum_production_health_seconds": 0.002824544906616211,
+      "http_time_to_first_token": "unmeasured; non-streaming HTTP adapter",
+      "latency_seconds": {
+        "1": {
+          "median": 1.2341182474046946,
+          "maximum": 1.247111840173602
+        },
+        "4": {
+          "median": 1.1046938793733716,
+          "maximum": 1.1114547532051802
+        },
+        "8": {
+          "median": 1.1125666676089168,
+          "maximum": 1.1214911583811045
+        }
+      }
+    },
+    "three-A2": {
+      "rates": {
+        "1": 100.90054940351476,
+        "4": 448.6420158960652,
+        "8": 890.051621872852
+      },
+      "status": "pass",
+      "binary_sha256": "5b5a1b97050abd650f2db361606ad2ee9e1182a73fde596b9d99ca8b96112947",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 15,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 17.892494201660156,
+      "maximum_production_health_seconds": 0.0030484329909086227,
+      "http_time_to_first_token": "unmeasured; non-streaming HTTP adapter",
+      "latency_seconds": {
+        "1": {
+          "median": 1.2717609386891127,
+          "maximum": 1.2871775198727846
+        },
+        "4": {
+          "median": 1.1450322782620788,
+          "maximum": 1.1564733665436506
+        },
+        "8": {
+          "median": 1.1558079263195395,
+          "maximum": 1.1629813387989998
+        }
+      }
+    }
+  },
+  "rejected_candidates": {
+    "small_batch_dense": {
+      "decision": "reject",
+      "early_rejection": true,
+      "not_complete_abba": true,
+      "reason": "Full-output mismatch and no qualifying speed gain",
+      "metrics": {
+        "4": {
+          "baseline": 451.1286011970118,
+          "candidate": 427.7017914868151,
+          "gain_percent": -5.192933821539281
+        },
+        "8": {
+          "baseline": 893.5237825760616,
+          "candidate": 866.0562598647977,
+          "gain_percent": -3.0740673328329415
+        }
+      }
+    },
+    "parallel_attention_scores": {
+      "decision": "reject",
+      "early_rejection": true,
+      "not_complete_abba": true,
+      "reason": "First candidate repeat fails required 3% gain; further repeats cannot qualify this series",
+      "metrics": {
+        "4": {
+          "baseline": 451.5554800913048,
+          "candidate": 448.15211549875744,
+          "gain_percent": -0.7536979934025356
+        },
+        "8": {
+          "baseline": 896.2226137936857,
+          "candidate": 889.5929255973366,
+          "gain_percent": -0.7397367678869227
+        }
+      }
+    }
+  },
+  "small_batch_output_comparison": {
+    "matching": 27,
+    "differences": [
+      [
+        4,
+        0
+      ],
+      [
+        4,
+        0
+      ],
+      [
+        4,
+        0
+      ],
+      [
+        4,
+        0
+      ],
+      [
+        8,
+        0
+      ],
+      [
+        8,
+        0
+      ],
+      [
+        8,
+        0
+      ],
+      [
+        8,
+        0
+      ],
+      [
+        8,
+        0
+      ],
+      [
+        8,
+        0
+      ],
+      [
+        8,
+        0
+      ],
+      [
+        8,
+        0
+      ]
+    ]
+  },
+  "graph_decision": {
+    "accepted": true,
+    "decision": "retain for review only",
+    "concurrency": {
+      "4": {
+        "rates_abba": [
+          451.4384884501117,
+          466.67424378525567,
+          465.93710147479936,
+          448.6420158960652
+        ],
+        "mean_gain": 0.03614214590450304,
+        "baseline_spread": 0.006233193626462352,
+        "pass": true
+      },
+      "8": {
+        "rates_abba": [
+          895.2829438437097,
+          925.5106173059557,
+          923.9182281706948,
+          890.051621872852
+        ],
+        "mean_gain": 0.03590043064805837,
+        "baseline_spread": 0.0058775489446891704,
+        "pass": true
+      }
+    }
+  },
+  "graph_full_output_parity": [
+    {
+      "name": "three-B1",
+      "matching": 39,
+      "differences": []
+    },
+    {
+      "name": "three-B2",
+      "matching": 39,
+      "differences": []
+    },
+    {
+      "name": "three-A2",
+      "matching": 39,
+      "differences": []
+    }
+  ],
+  "tests": {
+    "each_candidate": {
+      "unit_and_gpu_tests": 5,
+      "protected_protocol_checks": "pass",
+      "serial_and_batch8_reference_cases": 6
+    },
+    "source_scope": "Only implementation files; protected evaluator unchanged",
+    "graph_source_review": "All original numerical CUDA call arguments and order preserved"
+  },
+  "limits": [
+    "Not full DeepSeek support or a measured DeepSeek speedup",
+    "Distributed GPU execution not implemented",
+    "Short shared-production-hardware trials; not sustained release qualification",
+    "Historical vLLM targets 638.1/1209.7 were not rerun",
+    "GPU hardware stall counters not measured",
+    "No production service or protected stable artifact changed"
+  ]
+}

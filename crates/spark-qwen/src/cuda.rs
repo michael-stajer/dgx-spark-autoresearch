@@ -11,6 +11,10 @@ pub type sq_stream_t = *mut c_void;
 pub type sq_cublas_t = *mut c_void;
 
 unsafe extern "C" {
+    fn sq_graph_begin(st: sq_stream_t) -> i32;
+    fn sq_graph_end(st: sq_stream_t, out: *mut *mut c_void) -> i32;
+    fn sq_graph_launch(graph: *mut c_void, st: sq_stream_t) -> i32;
+    fn sq_graph_destroy(graph: *mut c_void) -> i32;
     pub fn sq_argmax_f32(
         x: *const f32,
         scores: *mut f32,
@@ -335,5 +339,29 @@ mod selection_tests {
             }
         }
         Ok(())
+    }
+}
+
+/// Captured same-stream operations over fixed engine-owned buffers.
+pub struct CudaGraph(*mut c_void);
+unsafe impl Send for CudaGraph {}
+impl CudaGraph {
+    pub fn begin(st: sq_stream_t) -> Result<()> {
+        check(unsafe { sq_graph_begin(st) }, "graph capture begin")
+    }
+    pub fn finish(st: sq_stream_t) -> Result<Self> {
+        let mut graph = std::ptr::null_mut();
+        check(unsafe { sq_graph_end(st, &mut graph) }, "graph instantiate")?;
+        Ok(Self(graph))
+    }
+    pub fn launch(&self, st: sq_stream_t) -> Result<()> {
+        check(unsafe { sq_graph_launch(self.0, st) }, "graph replay")
+    }
+}
+impl Drop for CudaGraph {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = sq_graph_destroy(self.0);
+        }
     }
 }

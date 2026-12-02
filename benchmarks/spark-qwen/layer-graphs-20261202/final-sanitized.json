@@ -1,0 +1,8 @@
+{
+  "production_unchanged": true,
+  "experimental_ports_closed": true,
+  "experimental_units_absent": true,
+  "retired_canary_inactive_masked": true,
+  "controller_manifest_pass": true,
+  "public_api_checks": "pass: health, models, chat, streaming, tools, continuation, Responses, background polling"
+}
