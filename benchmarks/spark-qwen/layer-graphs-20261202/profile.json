@@ -1,0 +1,350 @@
+{
+  "scope": "One guarded CLI profile, c4 then c8, 32 output tokens per request; includes cold startup. Not a scored performance comparison.",
+  "gpu_kernel_summary": [
+    {
+      "Time (%)": "45.8",
+      "Total Time (ns)": "322901408",
+      "Instances": "7168",
+      "Avg (ns)": "45047.6",
+      "Med (ns)": "49888.0",
+      "Min (ns)": "33728",
+      "Max (ns)": "114336",
+      "StdDev (ns)": "8637.5",
+      "Name": "void cutlass::Kernel2<cutlass_80_wmma_tensorop_f16_s161616gemm_f16_16x16_128x1_tn_align8>(T1::Params)"
+    },
+    {
+      "Time (%)": "27.5",
+      "Total Time (ns)": "193535424",
+      "Instances": "7168",
+      "Avg (ns)": "26999.9",
+      "Med (ns)": "28432.0",
+      "Min (ns)": "19104",
+      "Max (ns)": "133344",
+      "StdDev (ns)": "7236.7",
+      "Name": "void cutlass::Kernel2<cutlass_80_wmma_tensorop_f16_s161616gemm_f16_16x16_128x2_tn_align8>(T1::Params)"
+    },
+    {
+      "Time (%)": "11.3",
+      "Total Time (ns)": "79888640",
+      "Instances": "64",
+      "Avg (ns)": "1248260.0",
+      "Med (ns)": "1246656.0",
+      "Min (ns)": "1235680",
+      "Max (ns)": "1290976",
+      "StdDev (ns)": "10213.9",
+      "Name": "void cutlass::Kernel2<cutlass_80_wmma_tensorop_s161616gemm_f16_16x16_128x2_tn_align8>(T1::Params)"
+    },
+    {
+      "Time (%)": "9.5",
+      "Total Time (ns)": "67176640",
+      "Instances": "3584",
+      "Avg (ns)": "18743.5",
+      "Med (ns)": "18672.0",
+      "Min (ns)": "1184",
+      "Max (ns)": "121856",
+      "StdDev (ns)": "10751.1",
+      "Name": "cache_attention_kernel(const unsigned short *, const unsigned short *, const unsigned short *, unsigned short *, int, int, int, int)"
+    },
+    {
+      "Time (%)": "3.3",
+      "Total Time (ns)": "23027776",
+      "Instances": "7232",
+      "Avg (ns)": "3184.2",
+      "Med (ns)": "3104.0",
+      "Min (ns)": "2976",
+      "Max (ns)": "91136",
+      "StdDev (ns)": "1297.7",
+      "Name": "rmsnorm_f16_kernel(const unsigned short *, const unsigned short *, unsigned short *, int, float)"
+    },
+    {
+      "Time (%)": "1.0",
+      "Total Time (ns)": "6956160",
+      "Instances": "3584",
+      "Avg (ns)": "1940.9",
+      "Med (ns)": "1824.0",
+      "Min (ns)": "1664",
+      "Max (ns)": "25312",
+      "StdDev (ns)": "867.7",
+      "Name": "qk_cache_kernel(unsigned short *, const unsigned short *, const unsigned short *, unsigned short *, unsigned short *, int, int, int, int, float)"
+    },
+    {
+      "Time (%)": "0.9",
+      "Total Time (ns)": "6383968",
+      "Instances": "7168",
+      "Avg (ns)": "890.6",
+      "Med (ns)": "864.0",
+      "Min (ns)": "800",
+      "Max (ns)": "20512",
+      "StdDev (ns)": "500.8",
+      "Name": "residual_add_f16_kernel(unsigned short *, const unsigned short *, unsigned long)"
+    },
+    {
+      "Time (%)": "0.5",
+      "Total Time (ns)": "3810752",
+      "Instances": "3584",
+      "Avg (ns)": "1063.3",
+      "Med (ns)": "992.0",
+      "Min (ns)": "960",
+      "Max (ns)": "19072",
+      "StdDev (ns)": "700.8",
+      "Name": "swiglu_packed_f16_kernel(const unsigned short *, unsigned short *, int, int)"
+    },
+    {
+      "Time (%)": "0.1",
+      "Total Time (ns)": "875168",
+      "Instances": "64",
+      "Avg (ns)": "13674.5",
+      "Med (ns)": "14944.0",
+      "Min (ns)": "9376",
+      "Max (ns)": "18208",
+      "StdDev (ns)": "3972.8",
+      "Name": "select_partial(const float *, float *, unsigned int *, int, int)"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "91936",
+      "Instances": "64",
+      "Avg (ns)": "1436.5",
+      "Med (ns)": "1408.0",
+      "Min (ns)": "1280",
+      "Max (ns)": "4640",
+      "StdDev (ns)": "416.5",
+      "Name": "select_final(const float *, const unsigned int *, unsigned int *, int)"
+    }
+  ],
+  "cuda_api_summary": [
+    {
+      "Time (%)": "36.2",
+      "Total Time (ns)": "488096256",
+      "Num Calls": "21",
+      "Avg (ns)": "23242678.9",
+      "Med (ns)": "22624784.0",
+      "Min (ns)": "44416",
+      "Max (ns)": "72114512",
+      "StdDev (ns)": "18964577.5",
+      "Name": "cuLibraryLoadData"
+    },
+    {
+      "Time (%)": "29.6",
+      "Total Time (ns)": "398990000",
+      "Num Calls": "418",
+      "Avg (ns)": "954521.5",
+      "Med (ns)": "5712.0",
+      "Min (ns)": "1936",
+      "Max (ns)": "6898512",
+      "StdDev (ns)": "2126420.6",
+      "Name": "cudaMemcpyAsync"
+    },
+    {
+      "Time (%)": "19.4",
+      "Total Time (ns)": "261669280",
+      "Num Calls": "482",
+      "Avg (ns)": "542882.3",
+      "Med (ns)": "3280.0",
+      "Min (ns)": "304",
+      "Max (ns)": "5081888",
+      "StdDev (ns)": "1386311.5",
+      "Name": "cudaStreamSynchronize"
+    },
+    {
+      "Time (%)": "4.9",
+      "Total Time (ns)": "66005072",
+      "Num Calls": "25280",
+      "Avg (ns)": "2611.0",
+      "Med (ns)": "2336.0",
+      "Min (ns)": "1872",
+      "Max (ns)": "93040",
+      "StdDev (ns)": "1034.7",
+      "Name": "cudaLaunchKernel"
+    },
+    {
+      "Time (%)": "4.9",
+      "Total Time (ns)": "65817392",
+      "Num Calls": "296",
+      "Avg (ns)": "222356.1",
+      "Med (ns)": "189016.0",
+      "Min (ns)": "1152",
+      "Max (ns)": "9689712",
+      "StdDev (ns)": "578132.2",
+      "Name": "cudaMalloc"
+    },
+    {
+      "Time (%)": "2.7",
+      "Total Time (ns)": "35839152",
+      "Num Calls": "14400",
+      "Avg (ns)": "2488.8",
+      "Med (ns)": "2224.0",
+      "Min (ns)": "1776",
+      "Max (ns)": "21232",
+      "StdDev (ns)": "828.0",
+      "Name": "cuLaunchKernel"
+    },
+    {
+      "Time (%)": "2.1",
+      "Total Time (ns)": "28425568",
+      "Num Calls": "297",
+      "Avg (ns)": "95709.0",
+      "Med (ns)": "91696.0",
+      "Min (ns)": "1056",
+      "Max (ns)": "3336512",
+      "StdDev (ns)": "206336.7",
+      "Name": "cudaFree"
+    },
+    {
+      "Time (%)": "0.3",
+      "Total Time (ns)": "3475968",
+      "Num Calls": "14400",
+      "Avg (ns)": "241.4",
+      "Med (ns)": "160.0",
+      "Min (ns)": "96",
+      "Max (ns)": "953072",
+      "StdDev (ns)": "8152.3",
+      "Name": "cuKernelGetFunction"
+    },
+    {
+      "Time (%)": "0.1",
+      "Total Time (ns)": "882656",
+      "Num Calls": "25280",
+      "Avg (ns)": "34.9",
+      "Med (ns)": "32.0",
+      "Min (ns)": "0",
+      "Max (ns)": "4512",
+      "StdDev (ns)": "30.9",
+      "Name": "cuKernelGetName"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "155200",
+      "Num Calls": "1",
+      "Avg (ns)": "155200.0",
+      "Med (ns)": "155200.0",
+      "Min (ns)": "155200",
+      "Max (ns)": "155200",
+      "StdDev (ns)": "0.0",
+      "Name": "cudaStreamCreateWithFlags"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "106752",
+      "Num Calls": "882",
+      "Avg (ns)": "121.0",
+      "Med (ns)": "80.0",
+      "Min (ns)": "32",
+      "Max (ns)": "512",
+      "StdDev (ns)": "84.1",
+      "Name": "cuGetProcAddress_v2"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "58432",
+      "Num Calls": "30",
+      "Avg (ns)": "1947.7",
+      "Med (ns)": "584.0",
+      "Min (ns)": "288",
+      "Max (ns)": "7376",
+      "StdDev (ns)": "2380.4",
+      "Name": "cuLibraryGetKernel"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "28128",
+      "Num Calls": "1",
+      "Avg (ns)": "28128.0",
+      "Med (ns)": "28128.0",
+      "Min (ns)": "28128",
+      "Max (ns)": "28128",
+      "StdDev (ns)": "0.0",
+      "Name": "cudaMemGetInfo"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "13920",
+      "Num Calls": "1",
+      "Avg (ns)": "13920.0",
+      "Med (ns)": "13920.0",
+      "Min (ns)": "13920",
+      "Max (ns)": "13920",
+      "StdDev (ns)": "0.0",
+      "Name": "cudaStreamDestroy"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "12400",
+      "Num Calls": "18",
+      "Avg (ns)": "688.9",
+      "Med (ns)": "496.0",
+      "Min (ns)": "272",
+      "Max (ns)": "4208",
+      "StdDev (ns)": "883.6",
+      "Name": "cudaEventDestroy"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "8224",
+      "Num Calls": "4",
+      "Avg (ns)": "2056.0",
+      "Med (ns)": "1224.0",
+      "Min (ns)": "464",
+      "Max (ns)": "5312",
+      "StdDev (ns)": "2269.0",
+      "Name": "cudaDeviceSynchronize"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "6192",
+      "Num Calls": "18",
+      "Avg (ns)": "344.0",
+      "Med (ns)": "192.0",
+      "Min (ns)": "160",
+      "Max (ns)": "1760",
+      "StdDev (ns)": "445.7",
+      "Name": "cudaEventCreateWithFlags"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "2944",
+      "Num Calls": "4",
+      "Avg (ns)": "736.0",
+      "Med (ns)": "656.0",
+      "Min (ns)": "352",
+      "Max (ns)": "1280",
+      "StdDev (ns)": "395.4",
+      "Name": "cuInit"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "1040",
+      "Num Calls": "1",
+      "Avg (ns)": "1040.0",
+      "Med (ns)": "1040.0",
+      "Min (ns)": "1040",
+      "Max (ns)": "1040",
+      "StdDev (ns)": "0.0",
+      "Name": "cudaGetDeviceProperties_v12000"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "768",
+      "Num Calls": "3",
+      "Avg (ns)": "256.0",
+      "Med (ns)": "80.0",
+      "Min (ns)": "64",
+      "Max (ns)": "624",
+      "StdDev (ns)": "318.8",
+      "Name": "cuModuleGetLoadingMode"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "752",
+      "Num Calls": "3",
+      "Avg (ns)": "250.7",
+      "Med (ns)": "304.0",
+      "Min (ns)": "144",
+      "Max (ns)": "304",
+      "StdDev (ns)": "92.4",
+      "Name": "cudaGetDriverEntryPointByVersion_v12050"
+    }
+  ],
+  "hardware_stall_counters": "not measured; only CUDA/cuBLAS timeline tracing enabled",
+  "production_guard": "pass"
+}

@@ -36,6 +36,25 @@ int sq_stream_create(sq_stream_t* st) {
 int sq_stream_sync(sq_stream_t st) {
     return static_cast<int>(cudaStreamSynchronize(static_cast<cudaStream_t>(st)));
 }
+int sq_graph_begin(sq_stream_t st) {
+    return int(cudaStreamBeginCapture(static_cast<cudaStream_t>(st),cudaStreamCaptureModeThreadLocal));
+}
+int sq_graph_end(sq_stream_t st,void** out) {
+    cudaGraph_t graph=nullptr;
+    auto err=cudaStreamEndCapture(static_cast<cudaStream_t>(st),&graph);
+    if(err!=cudaSuccess) return int(err);
+    cudaGraphExec_t exec=nullptr;
+    err=cudaGraphInstantiate(&exec,graph,0);
+    cudaGraphDestroy(graph);
+    if(err==cudaSuccess) *out=static_cast<void*>(exec);
+    return int(err);
+}
+int sq_graph_launch(void* graph,sq_stream_t st) {
+    return int(cudaGraphLaunch(static_cast<cudaGraphExec_t>(graph),static_cast<cudaStream_t>(st)));
+}
+int sq_graph_destroy(void* graph) {
+    return int(cudaGraphExecDestroy(static_cast<cudaGraphExec_t>(graph)));
+}
 int sq_stream_destroy(sq_stream_t st) {
     return static_cast<int>(cudaStreamDestroy(static_cast<cudaStream_t>(st)));
 }
