@@ -1,0 +1,10 @@
+{
+  "experiments/deepseek-experts/reference.py": "f8fc1339d337e86613add1571721c683324a721f3ab25ac7fcf0a53435585e04",
+  "experiments/deepseek-experts/Cargo.toml": "7fff7c715989175b7233b9fe9f6b913be191a9cee11520bcc87202080bed92e1",
+  "experiments/deepseek-experts/build.rs": "8a749dd304e59ea035842e97f313cb61eb86cd8f70e76e96b0188cb791c01a56",
+  "experiments/deepseek-experts/Cargo.lock": "b516f5759f4b79b65e09389955dd1a5047f982c3c28c1626eb44e00c60983d77",
+  "experiments/deepseek-experts/README.md": "0ce4309cc6dfffecdb55a68e002fb74e43665a25572035bcb3bc855482ce01cf",
+  "experiments/deepseek-experts/.gitignore": "306fd52e74fca6746e12acc750f232de15e71da917756a1270d74c91f5eb7368",
+  "experiments/deepseek-experts/csrc/experts.cu": "4326b420f2ddd61cb4affe58bafbbf3b588688e885533b055e0aa4894518669c",
+  "experiments/deepseek-experts/src/main.rs": "3f6e0829291f43d9de2ee388f1a821e4276b1222b4a026f8c7c59c7328a2f742"
+}
