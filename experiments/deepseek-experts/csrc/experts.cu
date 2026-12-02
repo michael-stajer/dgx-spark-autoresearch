@@ -221,3 +221,153 @@ extern "C" int gate_fixture(const float* input,const float* weight,const float* 
 cleanup:
     cudaFree(dx);cudaFree(dw);cudaFree(db);cudaFree(dl);cudaFree(dr);cudaFree(dh);cudaFree(di);return int(err);
 }
+// Correctness path uses double exp then FP32 rounding to avoid approximate-exp boundary flips.
+__device__ float hc_exp(float x){return float(exp(double(x)));}
+__device__ float stable_sigmoid(float x){return x>=0 ? 1.f/(1.f+hc_exp(-x)) : hc_exp(x)/(1.f+hc_exp(x));}
+// Serial row arithmetic keeps the correctness baseline easy to inspect.
+__global__ void hc_kernel(const float* input,const float* branch,const float* weight,const float* scale,const float* base,const float* norm_weight,
+ float* pre,float* normalized,float* output,float* pw,float* post,float* comb,int n) {
+    int r=blockIdx.x;if(threadIdx.x)return;
+    const float eps=1e-6f;float squares=0,mixes[24],c[16],p[4],q[4];
+    for(int j=0;j<4*n;j++){float x=bf(input[r*4*n+j]);squares+=x*x;}
+    float inv=1.f/sqrtf(squares/float(4*n)+eps);
+    for(int i=0;i<24;i++){float sum=0;for(int j=0;j<4*n;j++)sum+=bf(input[r*4*n+j])*weight[i*4*n+j];mixes[i]=sum*inv;}
+    for(int j=0;j<4;j++){p[j]=stable_sigmoid(mixes[j]*scale[0]+base[j])+eps;q[j]=2.f*stable_sigmoid(mixes[4+j]*scale[1]+base[4+j]);pw[r*4+j]=p[j];post[r*4+j]=q[j];}
+    for(int j=0;j<16;j++)c[j]=mixes[8+j]*scale[2]+base[8+j];
+    for(int j=0;j<4;j++){
+        float maximum=-INFINITY;for(int k=0;k<4;k++)maximum=fmaxf(maximum,c[j*4+k]);
+        float sum=0;for(int k=0;k<4;k++){c[j*4+k]=hc_exp(c[j*4+k]-maximum);sum+=c[j*4+k];}
+        for(int k=0;k<4;k++)c[j*4+k]=c[j*4+k]/sum+eps;
+    }
+    for(int k=0;k<4;k++){float sum=0;for(int j=0;j<4;j++)sum+=c[j*4+k];for(int j=0;j<4;j++)c[j*4+k]/=sum+eps;}
+    for(int it=1;it<20;it++){
+        for(int j=0;j<4;j++){float sum=0;for(int k=0;k<4;k++)sum+=c[j*4+k];for(int k=0;k<4;k++)c[j*4+k]/=sum+eps;}
+        for(int k=0;k<4;k++){float sum=0;for(int j=0;j<4;j++)sum+=c[j*4+k];for(int j=0;j<4;j++)c[j*4+k]/=sum+eps;}
+    }
+    for(int i=0;i<16;i++)comb[r*16+i]=c[i];
+    squares=0;
+    for(int d=0;d<n;d++){
+        float sum=0;for(int j=0;j<4;j++)sum+=p[j]*bf(input[(r*4+j)*n+d]);
+        pre[r*n+d]=bf(sum);squares+=pre[r*n+d]*pre[r*n+d];
+    }
+    inv=1.f/sqrtf(squares/float(n)+eps);
+    for(int d=0;d<n;d++)normalized[r*n+d]=bf((pre[r*n+d]*inv)*bf(norm_weight[d]));
+    // Reference broadcasts residual[j] against comb[j,k] and reduces source axis j.
+    for(int k=0;k<4;k++)for(int d=0;d<n;d++){
+        float sum=0;for(int j=0;j<4;j++)sum+=c[j*4+k]*bf(input[(r*4+j)*n+d]);
+        output[(r*4+k)*n+d]=bf(q[k]*bf(branch[r*n+d])+sum);
+    }
+}
+extern "C" int hc_fixture(const float* input,const float* branch,const float* weight,const float* scale,const float* base,const float* norm_weight,
+ float* pre,float* normalized,float* output,float* pw,float* post,float* comb,int rows,int n) {
+    int devices=0;cudaDeviceProp prop{};
+    if(cudaGetDeviceCount(&devices)!=cudaSuccess || devices!=1)return -1;
+    if(cudaGetDeviceProperties(&prop,0)!=cudaSuccess || prop.major!=12 || prop.minor!=1)return -2;
+    float *dx=nullptr,*db=nullptr,*dw=nullptr,*ds=nullptr,*dbase=nullptr,*dn=nullptr,*dp=nullptr,*dnormalized=nullptr,*dy=nullptr,*dpw=nullptr,*dpost=nullptr,*dc=nullptr;
+    cudaError_t err=cudaSuccess;
+    CHECK(cudaMalloc(&dx,rows*4*n*sizeof(float)));CHECK(cudaMalloc(&db,rows*n*sizeof(float)));CHECK(cudaMalloc(&dw,24*4*n*sizeof(float)));
+    CHECK(cudaMalloc(&ds,3*sizeof(float)));CHECK(cudaMalloc(&dbase,24*sizeof(float)));CHECK(cudaMalloc(&dn,n*sizeof(float)));
+    CHECK(cudaMalloc(&dp,rows*n*sizeof(float)));CHECK(cudaMalloc(&dnormalized,rows*n*sizeof(float)));CHECK(cudaMalloc(&dy,rows*4*n*sizeof(float)));
+    CHECK(cudaMalloc(&dpw,rows*4*sizeof(float)));CHECK(cudaMalloc(&dpost,rows*4*sizeof(float)));CHECK(cudaMalloc(&dc,rows*16*sizeof(float)));
+    CHECK(cudaMemcpy(dx,input,rows*4*n*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(db,branch,rows*n*sizeof(float),cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpy(dw,weight,24*4*n*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(ds,scale,3*sizeof(float),cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpy(dbase,base,24*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dn,norm_weight,n*sizeof(float),cudaMemcpyHostToDevice));
+    hc_kernel<<<rows,1>>>(dx,db,dw,ds,dbase,dn,dp,dnormalized,dy,dpw,dpost,dc,n);
+    CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());
+    CHECK(cudaMemcpy(pre,dp,rows*n*sizeof(float),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(normalized,dnormalized,rows*n*sizeof(float),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(output,dy,rows*4*n*sizeof(float),cudaMemcpyDeviceToHost));
+    CHECK(cudaMemcpy(pw,dpw,rows*4*sizeof(float),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(post,dpost,rows*4*sizeof(float),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(comb,dc,rows*16*sizeof(float),cudaMemcpyDeviceToHost));
+cleanup:
+    cudaFree(dx);cudaFree(db);cudaFree(dw);cudaFree(ds);cudaFree(dbase);cudaFree(dn);cudaFree(dp);cudaFree(dnormalized);cudaFree(dy);cudaFree(dpw);cudaFree(dpost);cudaFree(dc);return int(err);
+}
+__global__ void sparse_attention_core(const float* q,const float* kv,const float* sink,const int32_t* ids,float* output,
+ int heads,int dim,int slots,int top,float scale) {
+    int r=blockIdx.x,h=threadIdx.x;if(h>=heads)return;
+    float accum[512],scores[64];for(int d=0;d<dim;d++)accum[d]=0;
+    float maximum=-INFINITY,denominator=0;
+    for(int block=0;block<(top+63)/64;block++){
+        float next=maximum;
+        for(int j=0;j<64;j++){
+            int k=block*64+j;int id=k<top?ids[r*top+k]:-1;float score=-INFINITY;
+            if(id>=0){score=0;for(int d=0;d<dim;d++)score+=bf(q[(r*heads+h)*dim+d])*bf(kv[(r*slots+id)*dim+d]);score*=scale;}
+            scores[j]=score;next=fmaxf(next,score);
+        }
+        float rescale=hc_exp(maximum-next);maximum=next;
+        float block_sum=0;for(int d=0;d<dim;d++)accum[d]*=rescale;
+        for(int j=0;j<64;j++){
+            int k=block*64+j;int id=k<top?ids[r*top+k]:-1;
+            float probability=id>=0?hc_exp(scores[j]-maximum):0;
+            block_sum+=probability;
+            if(id>=0)for(int d=0;d<dim;d++)accum[d]+=bf(probability)*bf(kv[(r*slots+id)*dim+d]);
+        }
+        denominator=denominator*rescale+block_sum;
+    }
+    denominator+=hc_exp(sink[h]-maximum);
+    for(int d=0;d<dim;d++)output[(r*heads+h)*dim+d]=bf(accum[d]/denominator);
+}
+extern "C" int sparse_attention_fixture(const float* q,const float* kv,const float* sink,const int32_t* ids,float* out,
+ int rows,int heads,int dim,int slots,int top,float scale) {
+    int devices=0;cudaDeviceProp prop{};
+    if(cudaGetDeviceCount(&devices)!=cudaSuccess || devices!=1)return -1;
+    if(cudaGetDeviceProperties(&prop,0)!=cudaSuccess || prop.major!=12 || prop.minor!=1)return -2;
+    float *dq=nullptr,*dkv=nullptr,*ds=nullptr,*dy=nullptr;int32_t* di=nullptr;cudaError_t err=cudaSuccess;
+    CHECK(cudaMalloc(&dq,rows*heads*dim*sizeof(float)));CHECK(cudaMalloc(&dkv,rows*slots*dim*sizeof(float)));CHECK(cudaMalloc(&ds,heads*sizeof(float)));
+    CHECK(cudaMalloc(&di,rows*top*sizeof(int32_t)));CHECK(cudaMalloc(&dy,rows*heads*dim*sizeof(float)));
+    CHECK(cudaMemcpy(dq,q,rows*heads*dim*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dkv,kv,rows*slots*dim*sizeof(float),cudaMemcpyHostToDevice));
+    CHECK(cudaMemcpy(ds,sink,heads*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(di,ids,rows*top*sizeof(int32_t),cudaMemcpyHostToDevice));
+    sparse_attention_core<<<rows,64>>>(dq,dkv,ds,di,dy,heads,dim,slots,top,scale);
+    CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(out,dy,rows*heads*dim*sizeof(float),cudaMemcpyDeviceToHost));
+cleanup:
+    cudaFree(dq);cudaFree(dkv);cudaFree(ds);cudaFree(di);cudaFree(dy);return int(err);
+}
+__global__ void scalar_bf_linear(const float* x,const float* w,float* y,int rows,int n,int k,int final_fp32){
+ int idx=blockIdx.x*blockDim.x+threadIdx.x;if(idx>=rows*n)return;int r=idx/n,c=idx%n;float sum=0;
+ for(int j=0;j<k;j++)sum+=bf(x[r*k+j])*bf(w[c*k+j]);y[idx]=final_fp32?sum:bf(sum);
+}
+__global__ void scalar_norm(const float* x,const float* w,float* y,int n,int qnorm){
+ int r=blockIdx.x;if(threadIdx.x)return;float sum=0;
+ for(int j=0;j<n;j++){float a=bf(x[r*n+j]);float square=a*a;sum+=qnorm?bf(square):square;}
+ float var=qnorm?bf(sum/float(n)):sum/float(n);float denom=qnorm?bf(var+1e-6f):var+1e-6f;
+ float inv=1.f/sqrtf(denom);if(qnorm)inv=bf(inv);
+ for(int j=0;j<n;j++){float a=bf(x[r*n+j])*inv;y[r*n+j]=bf(qnorm?a:a*bf(w[j]));}
+}
+__global__ void scalar_rope(const float* x,const float* frequencies,float* y,int n,int inverse){
+ int r=blockIdx.x,j=threadIdx.x;if(j>=n)return;
+ if(j<n-64){y[r*n+j]=bf(x[r*n+j]);return;}
+ int pair=(j-(n-64))/2;float a=bf(x[r*n+(n-64)+2*pair]),b=bf(x[r*n+(n-64)+2*pair+1]);
+ float c=frequencies[2*pair],s=frequencies[2*pair+1];if(inverse)s=-s;
+ y[r*n+j]=bf((j&1)?a*s+b*c:a*c-b*s);
+}
+__global__ void scalar_kv_qat(const float* x,float* y,int n){
+ int r=blockIdx.x;if(threadIdx.x)return;
+ for(int start=0;start<n-64;start+=64){
+  float maximum=1e-4f;for(int j=0;j<64;j++)maximum=fmaxf(maximum,fabsf(bf(x[r*n+start+j])));
+  float raw=maximum*(1.f/448.f);int e;float fraction=frexpf(raw,&e);int power=fraction==.5f?e-1:e;float scale=ldexpf(1.f,power);
+  for(int j=0;j<64;j++){float a=bf(x[r*n+start+j])/scale;unsigned code=__nv_cvt_float_to_fp8(a,__NV_SATFINITE,__NV_E4M3);y[r*n+start+j]=bf(fp8(code)*scale);}
+ }
+ for(int j=n-64;j<n;j++)y[r*n+j]=bf(x[r*n+j]);
+}
+extern "C" int layer_op_fixture(int mode,const float* input,const float* weights,const uint8_t* bytes,const uint8_t* scales,
+ const float* auxiliary,float* output,int rows,int n,int k){
+ int devices=0;cudaDeviceProp prop{};
+ if(cudaGetDeviceCount(&devices)!=cudaSuccess || devices!=1)return -1;
+ if(cudaGetDeviceProperties(&prop,0)!=cudaSuccess || prop.major!=12 || prop.minor!=1)return -2;
+ float *dx=nullptr,*dw=nullptr,*daux=nullptr,*dy=nullptr;uint8_t *da=nullptr,*dsa=nullptr,*db=nullptr,*dsb=nullptr;cudaError_t err=cudaSuccess;
+ const int width=(mode==0 || mode==1 || mode==6)?k:n;
+ CHECK(cudaMalloc(&dx,rows*width*sizeof(float)));CHECK(cudaMalloc(&dy,rows*n*sizeof(float)));CHECK(cudaMemcpy(dx,input,rows*width*sizeof(float),cudaMemcpyHostToDevice));
+ if(mode==0){
+  CHECK(cudaMalloc(&da,rows*k));CHECK(cudaMalloc(&dsa,rows*k/128));CHECK(cudaMalloc(&db,n*k));CHECK(cudaMalloc(&dsb,(n/128)*(k/128)));
+  CHECK(cudaMemcpy(db,bytes,n*k,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dsb,scales,(n/128)*(k/128),cudaMemcpyHostToDevice));
+  quantize<<<rows*k/128,128>>>(dx,da,dsa,rows*k/128);shared_projection<<<(rows*n+127)/128,128>>>(da,db,dsa,dsb,dy,rows,n,k);
+ }else if(mode==1 || mode==6){
+  CHECK(cudaMalloc(&dw,n*k*sizeof(float)));CHECK(cudaMemcpy(dw,weights,n*k*sizeof(float),cudaMemcpyHostToDevice));
+  scalar_bf_linear<<<(rows*n+127)/128,128>>>(dx,dw,dy,rows,n,k,mode==6);
+ }else if(mode==2 || mode==3){
+  CHECK(cudaMalloc(&dw,n*sizeof(float)));CHECK(cudaMemcpy(dw,weights,n*sizeof(float),cudaMemcpyHostToDevice));scalar_norm<<<rows,1>>>(dx,dw,dy,n,mode==3);
+ }else if(mode==4){
+  CHECK(cudaMalloc(&daux,64*sizeof(float)));CHECK(cudaMemcpy(daux,auxiliary,64*sizeof(float),cudaMemcpyHostToDevice));scalar_rope<<<rows,n>>>(dx,daux,dy,n,k);
+ }else if(mode==5){scalar_kv_qat<<<rows,1>>>(dx,dy,n);}
+ else {err=cudaErrorInvalidValue;goto cleanup;}
+ CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(output,dy,rows*n*sizeof(float),cudaMemcpyDeviceToHost));
+cleanup:
+ cudaFree(dx);cudaFree(dw);cudaFree(daux);cudaFree(dy);cudaFree(da);cudaFree(dsa);cudaFree(db);cudaFree(dsb);return int(err);
+}

@@ -1,0 +1,21 @@
+{
+  "status": "pass",
+  "cases": 21,
+  "hc_cases": 15,
+  "complete_ffn_cases": 6,
+  "output_values": 65136,
+  "invalid_inputs": 9,
+  "max_auxiliary_fp32_error": 5.960464477539063e-08,
+  "final_outputs": "exact BF16; indices exact",
+  "oracle_mutations_detected": {
+    "transposed_combination": 504
+  },
+  "reference_sha256": "787e1034dc57523e862c31c3bbad5bf6dd979ccbf19dce865f52a97f4fe2752d",
+  "binary_sha256": "f467d494eef3b1a1c2eb63df9fa41e910e00234f2491061bc7c44fe6d7ec23ea",
+  "hc_mult": 4,
+  "sinkhorn_iters": 20,
+  "synthetic_ffn_branch": true,
+  "attention": false,
+  "full_model": false,
+  "real_checkpoint": false
+}

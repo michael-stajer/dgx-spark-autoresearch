@@ -1,0 +1,26 @@
+{
+  "status": "pass",
+  "cases": 28,
+  "output_values": 153344,
+  "nonidentical_values": 0,
+  "invalid_inputs": 13,
+  "oracle_mutations_detected": {
+    "sink_omitted": 256,
+    "probabilities_not_bf16": 101
+  },
+  "reference_sha256": "87802775e853a788ef1123c7a59fa894d772f0d1853d8313d40f6e0d180fcbf4",
+  "binary_sha256": "f467d494eef3b1a1c2eb63df9fa41e910e00234f2491061bc7c44fe6d7ec23ea",
+  "comparison": "exact BF16 against independent scalar online-softmax reference",
+  "attention_sink": true,
+  "probability_rounding": "BF16 before value product; FP32 denominator",
+  "head_dims": [
+    64,
+    128,
+    512
+  ],
+  "heads_through": 64,
+  "topk_through": 192,
+  "full_attention_layer": false,
+  "full_model": false,
+  "real_checkpoint": false
+}

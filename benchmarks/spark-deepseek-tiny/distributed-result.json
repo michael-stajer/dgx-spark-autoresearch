@@ -1,0 +1,31 @@
+{
+  "status": "pass",
+  "cases": 7,
+  "two_host_moe_cases": 4,
+  "reduction_edge_cases": 3,
+  "output_values": 16128,
+  "nonidentical_values": 0,
+  "worker_invalid_rejected": true,
+  "worker_timeout_enforced": true,
+  "timeout_injection_seconds": 1.4270795341581106,
+  "invalid_reductions": 6,
+  "transport": "bounded SSH stdio; no listener",
+  "request_bytes": 5675883,
+  "requests": 16,
+  "max_request_bytes": 2097152,
+  "max_remote_lifetime_seconds": 10,
+  "parallel_worker_seconds": [
+    0.6886602193117142,
+    0.660816477611661,
+    0.6431137155741453,
+    0.6884552706032991
+  ],
+  "elapsed_seconds": 10.244264347478747,
+  "reference_sha256": "7a9472469bedf8059ea7bc282035b8646b5bdb911a5381bf7beaa7cc9fa66ceb",
+  "binary_sha256": "f467d494eef3b1a1c2eb63df9fa41e910e00234f2491061bc7c44fe6d7ec23ea",
+  "synthetic_expert_parallel": true,
+  "full_model": false,
+  "nccl": false,
+  "serving": false,
+  "throughput_claim": false
+}

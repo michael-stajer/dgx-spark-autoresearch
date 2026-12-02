@@ -1,0 +1,16 @@
+{
+  "status": "pass",
+  "cases": 286,
+  "compared_values": 623356,
+  "binary_sha256": "f467d494eef3b1a1c2eb63df9fa41e910e00234f2491061bc7c44fe6d7ec23ea",
+  "completed_guarded_phases": 8,
+  "head_samples": 320,
+  "peer_samples": 50,
+  "min_head_available_gib": 20.355098724365234,
+  "min_peer_available_gib": 23.741355895996094,
+  "max_engine_health_seconds": 0.002335604280233383,
+  "production_fingerprints_unchanged": true,
+  "controller_unchanged": true,
+  "full_production_model": false,
+  "new_performance_claim": false
+}

@@ -1,0 +1,24 @@
+{
+  "status": "pass",
+  "oracle_mutations_detected": {
+    "symmetric_gate_clamp": 11170,
+    "route_weight_after_bf16": 13891,
+    "swapped_fp4_nibbles": 573,
+    "route_weight_after_down_projection": 123
+  },
+  "cases": 154,
+  "activation_cases": 54,
+  "projection_cases": 68,
+  "output_values": 199930,
+  "invalid_inputs": 23,
+  "max_absolute_error": 0.0,
+  "nonidentical_bf16_outputs": 0,
+  "projection_comparison": "exact BF16",
+  "activation_comparison": "within one BF16 relative ULP; absolute floor1e-35",
+  "reference_sha256": "f8fc1339d337e86613add1571721c683324a721f3ab25ac7fcf0a53435585e04",
+  "binary_sha256": "f467d494eef3b1a1c2eb63df9fa41e910e00234f2491061bc7c44fe6d7ec23ea",
+  "synthetic_expert_cases": 20,
+  "quantization_cases": 12,
+  "full_expert": "synthetic single routed expert only",
+  "full_model": false
+}

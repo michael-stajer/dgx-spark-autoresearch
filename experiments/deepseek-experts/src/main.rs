@@ -1,4 +1,9 @@
+mod attention;
+mod hc;
+mod layer;
 mod moe;
+mod tiny;
+mod worker;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::io::{self, BufRead};
@@ -70,7 +75,7 @@ fn bytes(v: &Value, n: usize) -> Result<Vec<u8>> {
         .collect()
 }
 fn run(v: Value) -> Result<Value> {
-    let mode = size(&v, "mode", 0, 6)?;
+    let mode = size(&v, "mode", 0, 11)?;
     let rows = size(&v, "rows", 1, 8)?;
     let n = size(&v, "n", 1, 4096)?;
     let mut g = Vec::new();
@@ -125,12 +130,33 @@ fn run(v: Value) -> Result<Value> {
         std::env::var_os("CUDA_DEVICE_MODALITY").is_none(),
         "unset CUDA_DEVICE_MODALITY"
     );
-    if mode == 4 { return moe::run(&v,rows,n); }
-    if mode == 5 { return moe::reduce(&v,rows,n); }
-    if mode == 6 { return moe::gated(&v,rows,n); }
+    if mode == 4 {
+        return moe::run(&v, rows, n);
+    }
+    if mode == 5 {
+        return moe::reduce(&v, rows, n);
+    }
+    if mode == 6 {
+        return moe::gated(&v, rows, n);
+    }
+    if mode == 7 {
+        return hc::run(&v, rows, n);
+    }
+    if mode == 8 {
+        return hc::ffn(&v, rows, n);
+    }
+    if mode == 9 {
+        return attention::run(&v, rows, n);
+    }
+    if mode == 10 {
+        return layer::run(&v, rows, n);
+    }
+    if mode == 11 {
+        return tiny::run(&v, rows, n);
+    }
     if mode == 2 || mode == 3 {
         ensure!(
-            n % 128 == 0 && n <= 512,
+            n % 128 == 0 && (n <= 512 || (mode == 3 && rows == 1 && n == 4096)),
             "input width must be128..512 in multiples of128"
         );
         let x = floats(&v["input"], rows * n)?;
@@ -152,7 +178,11 @@ fn run(v: Value) -> Result<Value> {
             ensure!(e == 0, "quant CUDA error {e}");
             return Ok(json!({"activation":out,"activation_scale":scales,"full_model":false}));
         }
-        let hidden = size(&v, "hidden", 128, 512)?;
+        let hidden = size(&v, "hidden", 128, 2048)?;
+        ensure!(
+            (n <= 512 && hidden <= 512) || (rows == 1 && n == 4096 && hidden == 2048),
+            "unsupported real expert shape"
+        );
         ensure!(hidden % 128 == 0, "invalid hidden width");
         let weights = floats(&v["weights"], rows)?;
         ensure!(

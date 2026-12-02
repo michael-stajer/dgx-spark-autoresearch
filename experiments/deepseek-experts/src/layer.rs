@@ -1,0 +1,118 @@
+//! Fixed-size reduced uncompressed V4 attention layer for independent qualification.
+use crate::{attention, bytes, floats, size};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+unsafe extern "C" {
+    fn layer_op_fixture(
+        mode: i32,
+        input: *const f32,
+        weights: *const f32,
+        bytes: *const u8,
+        scales: *const u8,
+        aux: *const f32,
+        output: *mut f32,
+        rows: i32,
+        n: i32,
+        k: i32,
+    ) -> i32;
+}
+pub fn op(
+    mode: i32,
+    x: &[f32],
+    weight: &[f32],
+    codes: &[u8],
+    scales: &[u8],
+    aux: &[f32],
+    rows: usize,
+    n: usize,
+    k: usize,
+) -> Result<Vec<f32>> {
+    let mut output = vec![0f32; rows * n];
+    let status = unsafe {
+        layer_op_fixture(
+            mode,
+            x.as_ptr(),
+            weight.as_ptr(),
+            codes.as_ptr(),
+            scales.as_ptr(),
+            aux.as_ptr(),
+            output.as_mut_ptr(),
+            rows as i32,
+            n as i32,
+            k as i32,
+        )
+    };
+    ensure!(status == 0, "layer op{mode} CUDA error{status}");
+    ensure!(
+        output.iter().all(|a| a.is_finite()),
+        "nonfinite layer output"
+    );
+    Ok(output)
+}
+fn fp8(x: &[f32], v: &Value, rows: usize) -> Result<Vec<f32>> {
+    let w = bytes(&v["weight"], 128 * 128)?;
+    let s = bytes(&v["scale"], 1)?;
+    ensure!(
+        w.iter().all(|b| b & 127 != 127) && s.iter().all(|b| (119..=127).contains(b)),
+        "invalid layer FP8 weights/scales"
+    );
+    op(0, x, &[], &w, &s, &[], rows, 128, 128)
+}
+fn norm(x: &[f32], v: &Value, rows: usize) -> Result<Vec<f32>> {
+    let w = floats(v, 128)?;
+    ensure!(w.iter().all(|x| x.abs() <= 10.), "invalid norm weights");
+    op(2, x, &w, &[], &[], &[], rows, 128, 0)
+}
+pub fn run(v: &Value, rows: usize, n: usize) -> Result<Value> {
+    ensure!(n == 128, "reduced attention layer width128 only");
+    let position = size(v, "position", 0, 15)?;
+    let x = floats(&v["input"], rows * n)?;
+    ensure!(
+        x.iter().all(|x| x.abs() <= 10.),
+        "layer input magnitude too large"
+    );
+    let past = floats(&v["cache"], rows * position * n)?;
+    ensure!(
+        past.iter().all(|x| x.abs() <= 100.),
+        "cache magnitude too large"
+    );
+    let a = &v["attn"];
+    let frequencies = floats(&a["frequencies"], 64)?;
+    ensure!(
+        frequencies.iter().all(|x| x.abs() <= 1.),
+        "invalid frequencies"
+    );
+    let q = fp8(&x, &a["wqa"], rows)?;
+    let q = norm(&q, &a["qnorm"], rows)?;
+    let q = fp8(&q, &a["wqb"], rows)?;
+    let q = op(3, &q, &vec![1.; 128], &[], &[], &[], rows, 128, 0)?;
+    let q = op(4, &q, &[], &[], &[], &frequencies, rows, 128, 0)?;
+    let kv = fp8(&x, &a["wkv"], rows)?;
+    let kv = norm(&kv, &a["kvnorm"], rows)?;
+    let kv = op(4, &kv, &[], &[], &[], &frequencies, rows, 128, 0)?;
+    let kv = op(5, &kv, &[], &[], &[], &[], rows, 128, 0)?;
+    let mut cache = Vec::with_capacity(rows * (position + 1) * 128);
+    for r in 0..rows {
+        cache.extend_from_slice(&past[r * position * 128..(r + 1) * position * 128]);
+        cache.extend_from_slice(&kv[r * 128..(r + 1) * 128]);
+    }
+    let sink = floats(&a["sink"], 1)?;
+    let indices: Vec<usize> = (0..rows).flat_map(|_| 0..position + 1).collect();
+    let attended = attention::run(
+        &json!({"heads":1,"slots":position+1,"top":position+1,"q":q,"kv":cache,"sink":sink,"indices":indices,"softmax_scale":(128f32).sqrt().recip()}),
+        rows,
+        128,
+    )?;
+    let y = floats(&attended["output"], rows * 128)?;
+    let y = op(4, &y, &[], &[], &[], &frequencies, rows, 128, 1)?;
+    let woa = floats(&a["woa"], 128 * 128)?;
+    ensure!(
+        woa.iter().all(|a| a.abs() <= 1.),
+        "invalid BF16 output projection"
+    );
+    let y = op(1, &y, &woa, &[], &[], &[], rows, 128, 128)?;
+    let output = fp8(&y, &a["wob"], rows)?;
+    Ok(
+        json!({"output":output,"cache":cache,"reduced_uncompressed_attention_layer":true,"compression":false,"full_model":false}),
+    )
+}
