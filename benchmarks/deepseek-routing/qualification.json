@@ -1,0 +1,62 @@
+{
+  "status": "pass",
+  "operator": "DeepSeek V4 sqrtsoftplus routing only",
+  "expert_count": 256,
+  "selected_experts": 6,
+  "route_scale": 1.5,
+  "cases": 156,
+  "max_abs_weight_error": 8.344103319402052e-08,
+  "invalid_inputs_rejected": 7,
+  "bias_weight_mutation": "caught",
+  "kernel_us": {
+    "1": {
+      "0": [
+        6.146751880645752,
+        6.147808074951172,
+        6.146463871002197,
+        6.147424221038818
+      ],
+      "1": [
+        4.094719886779785,
+        4.096928119659424,
+        4.096896171569824,
+        4.096896171569824
+      ]
+    },
+    "4": {
+      "0": [
+        6.155968189239502,
+        6.145792007446289,
+        6.146912097930908,
+        6.56547212600708
+      ],
+      "1": [
+        4.0971198081970215,
+        4.098144054412842,
+        4.097919940948486,
+        4.098080158233643
+      ]
+    },
+    "8": {
+      "0": [
+        6.1519999504089355,
+        6.146912097930908,
+        6.14569616317749,
+        6.156000137329102
+      ],
+      "1": [
+        4.097951889038086,
+        4.098015785217285,
+        4.097919940948486,
+        4.104127883911133
+      ]
+    }
+  },
+  "binary_sha256": "aeade28004c461c915aacd13eaba89a7c3ef114b209749bb4aaf7a46b440dfd8",
+  "limits": [
+    "Synthetic FP32 gate logits and biases; no checkpoint weights loaded.",
+    "No full engine, attention, quantized expert GEMM, DSpark or distributed GPU execution.",
+    "CUDA event launch timing is diagnostic; no model tokens/sec claim.",
+    "Tie fixtures define ascending expert IDs; exact checkpoint tie policy remains to qualify."
+  ]
+}

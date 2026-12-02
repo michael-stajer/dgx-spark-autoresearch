@@ -1,0 +1,27 @@
+{
+  "status": "pass",
+  "production_unchanged": true,
+  "samples": 19,
+  "minimum_available_gib": 20.69869613647461,
+  "maximum_production_health_seconds": 0.0018101558089256287,
+  "resources": {
+    "cpu_quota_percent": 200,
+    "memory_limit_gib": 6,
+    "cycle_seconds": 300
+  },
+  "source_sha256": {
+    "experiments/deepseek-routing/Cargo.toml": "669cc28c04418a79bf6c451d13e1306ad6f59ffcbb1643a676262901292ad729",
+    "experiments/deepseek-routing/build.rs": "2f4eaa8cd7838306844868d205446a788c52fb401417a0c78bbb19272a31cb0e",
+    "experiments/deepseek-routing/Cargo.lock": "b5243ee276fd4af322a9e2c9560ddb65ba92e859484dea66522ec6396dbaa64f",
+    "experiments/deepseek-routing/README.md": "f79b79a1dfe8678b80a54ad354424628fce1e4b3172773649af3615e2a5d3eac",
+    "experiments/deepseek-routing/.gitignore": "306fd52e74fca6746e12acc750f232de15e71da917756a1270d74c91f5eb7368",
+    "experiments/deepseek-routing/csrc/routing.cu": "c18edbf038b70b5e738830076f46fecf6e5b9e9788850b3a76342eacf5bb8a40",
+    "experiments/deepseek-routing/src/main.rs": "b42ad337e44a2335c4c1a9902cb54d9c5183aa42b278b6dbebc346af44f62145"
+  },
+  "reference_sha256": "af9050d8bb7ce5440c808465d33f0a9c19f734d8f52b6671aa461e022a333081",
+  "rejections": [
+    "Initial compile failed on an extra generic-kernel argument; fixed before GPU testing.",
+    "Expanded negative-bias reference caught duplicate expert selection from a finite sentinel.",
+    "Removed normalization epsilon for reference-equivalent tiny-score weights; all-zero underflow fails closed."
+  ]
+}
