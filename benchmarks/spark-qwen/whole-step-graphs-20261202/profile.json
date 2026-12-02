@@ -1,0 +1,117 @@
+{
+  "scope": "Guarded PR3 CLI trace: c4 then c8, 32 output tokens; includes cold startup. Node-level CUDA-graph tracing enabled. Not a scored benchmark.",
+  "kernels": [
+    {
+      "Time (%)": "45.9",
+      "Total Time (ns)": "326449632",
+      "Instances": "7168",
+      "Avg (ns)": "45542.6",
+      "Med (ns)": "50096.0",
+      "Min (ns)": "33952",
+      "Max (ns)": "193344",
+      "StdDev (ns)": "8610.5",
+      "Name": "void cutlass::Kernel2<cutlass_80_wmma_tensorop_f16_s161616gemm_f16_16x16_128x1_tn_align8>(T1::Params)"
+    },
+    {
+      "Time (%)": "27.7",
+      "Total Time (ns)": "196871296",
+      "Instances": "7168",
+      "Avg (ns)": "27465.3",
+      "Med (ns)": "28864.0",
+      "Min (ns)": "19136",
+      "Max (ns)": "152352",
+      "StdDev (ns)": "7337.1",
+      "Name": "void cutlass::Kernel2<cutlass_80_wmma_tensorop_f16_s161616gemm_f16_16x16_128x2_tn_align8>(T1::Params)"
+    },
+    {
+      "Time (%)": "11.3",
+      "Total Time (ns)": "80608256",
+      "Instances": "64",
+      "Avg (ns)": "1259504.0",
+      "Med (ns)": "1251312.0",
+      "Min (ns)": "1236736",
+      "Max (ns)": "1495648",
+      "StdDev (ns)": "46071.5",
+      "Name": "void cutlass::Kernel2<cutlass_80_wmma_tensorop_s161616gemm_f16_16x16_128x2_tn_align8>(T1::Params)"
+    },
+    {
+      "Time (%)": "9.5",
+      "Total Time (ns)": "67391616",
+      "Instances": "3584",
+      "Avg (ns)": "18803.5",
+      "Med (ns)": "18656.0",
+      "Min (ns)": "1184",
+      "Max (ns)": "79904",
+      "StdDev (ns)": "10633.7",
+      "Name": "cache_attention_kernel(const unsigned short *, const unsigned short *, const unsigned short *, unsigned short *, int, int, int, int)"
+    },
+    {
+      "Time (%)": "3.2",
+      "Total Time (ns)": "22683104",
+      "Instances": "7232",
+      "Avg (ns)": "3136.5",
+      "Med (ns)": "3104.0",
+      "Min (ns)": "2912",
+      "Max (ns)": "30976",
+      "StdDev (ns)": "641.2",
+      "Name": "rmsnorm_f16_kernel(const unsigned short *, const unsigned short *, unsigned short *, int, float)"
+    },
+    {
+      "Time (%)": "1.0",
+      "Total Time (ns)": "7314112",
+      "Instances": "3584",
+      "Avg (ns)": "2040.8",
+      "Med (ns)": "1856.0",
+      "Min (ns)": "1664",
+      "Max (ns)": "21056",
+      "StdDev (ns)": "924.8",
+      "Name": "qk_cache_kernel(unsigned short *, const unsigned short *, const unsigned short *, unsigned short *, unsigned short *, int, int, int, int, float)"
+    },
+    {
+      "Time (%)": "0.8",
+      "Total Time (ns)": "5918463",
+      "Instances": "7168",
+      "Avg (ns)": "825.7",
+      "Med (ns)": "800.0",
+      "Min (ns)": "672",
+      "Max (ns)": "21696",
+      "StdDev (ns)": "436.4",
+      "Name": "residual_add_f16_kernel(unsigned short *, const unsigned short *, unsigned long)"
+    },
+    {
+      "Time (%)": "0.5",
+      "Total Time (ns)": "3426528",
+      "Instances": "3584",
+      "Avg (ns)": "956.1",
+      "Med (ns)": "928.0",
+      "Min (ns)": "832",
+      "Max (ns)": "9760",
+      "StdDev (ns)": "309.8",
+      "Name": "swiglu_packed_f16_kernel(const unsigned short *, unsigned short *, int, int)"
+    },
+    {
+      "Time (%)": "0.1",
+      "Total Time (ns)": "876768",
+      "Instances": "64",
+      "Avg (ns)": "13699.5",
+      "Med (ns)": "13952.0",
+      "Min (ns)": "9312",
+      "Max (ns)": "20864",
+      "StdDev (ns)": "4093.3",
+      "Name": "select_partial(const float *, float *, unsigned int *, int, int)"
+    },
+    {
+      "Time (%)": "0.0",
+      "Total Time (ns)": "88672",
+      "Instances": "64",
+      "Avg (ns)": "1385.5",
+      "Med (ns)": "1344.0",
+      "Min (ns)": "1248",
+      "Max (ns)": "2048",
+      "StdDev (ns)": "124.9",
+      "Name": "select_final(const float *, const unsigned int *, unsigned int *, int)"
+    }
+  ],
+  "hardware_stall_counters": "unmeasured",
+  "http_time_to_first_token": "unmeasured"
+}

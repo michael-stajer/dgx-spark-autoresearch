@@ -1,0 +1,21 @@
+{
+  "status": "pass",
+  "session_production_unchanged": true,
+  "production_api_checks": [
+    "health",
+    "models",
+    "chat",
+    "stream",
+    "tool_call",
+    "tool_result_continuation",
+    "responses",
+    "background_response_polling",
+    "queue"
+  ],
+  "experimental_ports_closed": [
+    18080,
+    18082
+  ],
+  "controller_manifest": "pass",
+  "retired_services_inactive": true
+}

@@ -67,6 +67,20 @@ unsafe extern "C" {
         free: *mut usize,
         total: *mut usize,
     ) -> i32;
+    pub fn sq_qk_cache_position(
+        qkv: *mut u16,
+        qw: *const u16,
+        kw: *const u16,
+        kc: *mut u16,
+        vc: *mut u16,
+        b: i32,
+        pos: *const u32,
+        cap: i32,
+        nq: i32,
+        nkv: i32,
+        theta: f32,
+        st: sq_stream_t,
+    ) -> i32;
     pub fn sq_qk_cache(
         qkv: *mut u16,
         qw: *const u16,
@@ -79,6 +93,18 @@ unsafe extern "C" {
         nq: i32,
         nkv: i32,
         theta: f32,
+        st: sq_stream_t,
+    ) -> i32;
+    pub fn sq_attention_position(
+        qkv: *const u16,
+        kc: *const u16,
+        vc: *const u16,
+        out: *mut u16,
+        b: i32,
+        pos: *const u32,
+        cap: i32,
+        nq: i32,
+        nkv: i32,
         st: sq_stream_t,
     ) -> i32;
     pub fn sq_attention(

@@ -1,0 +1,37 @@
+{
+  "scope": "Diagnostic PR3 layer-graph trace, one c4/c8 request group, 33 prompt tokens and 32 output tokens per request. Excludes the first two warmup/capture steps per batch. Not a scored throughput comparison.",
+  "phases": [
+    {
+      "batch": 4,
+      "phase": "prefill",
+      "steps": 31,
+      "kernel_busy_ms": 148.903392,
+      "median_step_kernel_ms": 4.667552,
+      "median_step_span_ms": 4.9688
+    },
+    {
+      "batch": 4,
+      "phase": "decode",
+      "steps": 31,
+      "kernel_busy_ms": 198.916608,
+      "median_step_kernel_ms": 6.413376,
+      "median_step_span_ms": 6.73216
+    },
+    {
+      "batch": 8,
+      "phase": "prefill",
+      "steps": 31,
+      "kernel_busy_ms": 145.120608,
+      "median_step_kernel_ms": 4.638752,
+      "median_step_span_ms": 4.929568
+    },
+    {
+      "batch": 8,
+      "phase": "decode",
+      "steps": 31,
+      "kernel_busy_ms": 200.317056,
+      "median_step_kernel_ms": 6.435264,
+      "median_step_span_ms": 6.754368
+    }
+  ]
+}

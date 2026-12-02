@@ -1,0 +1,627 @@
+{
+  "experiment": "Three guarded projection/graph candidates",
+  "checkpoint": "Qwen/Qwen3-0.6B",
+  "checkpoint_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "node_count": 1,
+  "precision": "FP16 weights/activations/KV; FP32 accumulation/logits",
+  "max_output_tokens": 128,
+  "baseline_source_revision": "321b9b376d058fd8c798834e3ce0eec4690c849c",
+  "trials": {
+    "lt-A1": {
+      "status": "pass",
+      "rates": {
+        "1": 104.61454937203347,
+        "4": 468.73833693767443,
+        "8": 928.1509671553827
+      },
+      "complete_requests": 39,
+      "output_tokens": 4992,
+      "binary_sha256": "eb2772bd1cb363022aef0b28f38e478d7ecda0bfe1b81bfd3953e477f53462dd",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "production_unchanged": true,
+      "production_apis": "pass before/during/after",
+      "overlap_samples": 14,
+      "mixed_holdout_rounds": 7,
+      "minimum_available_gib": 18.359512329101562,
+      "maximum_production_health_seconds": 0.00286167673766613,
+      "burst_latency_seconds": [
+        {
+          "concurrency": 1,
+          "round": 0,
+          "median": 1.2293819729238749,
+          "maximum": 1.2293819729238749
+        },
+        {
+          "concurrency": 1,
+          "round": 1,
+          "median": 1.238278090953827,
+          "maximum": 1.238278090953827
+        },
+        {
+          "concurrency": 1,
+          "round": 2,
+          "median": 1.2006896026432514,
+          "maximum": 1.2006896026432514
+        },
+        {
+          "concurrency": 4,
+          "round": 0,
+          "median": 1.0975303323939443,
+          "maximum": 1.0976370051503181
+        },
+        {
+          "concurrency": 4,
+          "round": 1,
+          "median": 1.1029081726446748,
+          "maximum": 1.1031237803399563
+        },
+        {
+          "concurrency": 4,
+          "round": 2,
+          "median": 1.0724929003044963,
+          "maximum": 1.0728306416422129
+        },
+        {
+          "concurrency": 8,
+          "round": 0,
+          "median": 1.1095548132434487,
+          "maximum": 1.1110417880117893
+        },
+        {
+          "concurrency": 8,
+          "round": 1,
+          "median": 1.1141035193577409,
+          "maximum": 1.1155926641076803
+        },
+        {
+          "concurrency": 8,
+          "round": 2,
+          "median": 1.077949264086783,
+          "maximum": 1.0783488769084215
+        }
+      ]
+    },
+    "lt-B1": {
+      "status": "pass",
+      "rates": {
+        "1": 105.05675615376991,
+        "4": 467.0161601660563,
+        "8": 928.4844968618353
+      },
+      "complete_requests": 39,
+      "output_tokens": 4992,
+      "binary_sha256": "3db1d7b9a91c289c9ebb535e3421714c45f5c52e343c8fe70544fb00cc241f78",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "production_unchanged": true,
+      "production_apis": "pass before/during/after",
+      "overlap_samples": 14,
+      "mixed_holdout_rounds": 7,
+      "minimum_available_gib": 18.370742797851562,
+      "maximum_production_health_seconds": 0.0027201734483242035,
+      "burst_latency_seconds": [
+        {
+          "concurrency": 1,
+          "round": 0,
+          "median": 1.2255318090319633,
+          "maximum": 1.2255318090319633
+        },
+        {
+          "concurrency": 1,
+          "round": 1,
+          "median": 1.228853376582265,
+          "maximum": 1.228853376582265
+        },
+        {
+          "concurrency": 1,
+          "round": 2,
+          "median": 1.1979707796126604,
+          "maximum": 1.1979707796126604
+        },
+        {
+          "concurrency": 4,
+          "round": 0,
+          "median": 1.1026954278349876,
+          "maximum": 1.1033245623111725
+        },
+        {
+          "concurrency": 4,
+          "round": 1,
+          "median": 1.107360645197332,
+          "maximum": 1.107699517160654
+        },
+        {
+          "concurrency": 4,
+          "round": 2,
+          "median": 1.073375029489398,
+          "maximum": 1.073623213917017
+        },
+        {
+          "concurrency": 8,
+          "round": 0,
+          "median": 1.1070258794352412,
+          "maximum": 1.1079598870128393
+        },
+        {
+          "concurrency": 8,
+          "round": 1,
+          "median": 1.1144678685814142,
+          "maximum": 1.1153985653072596
+        },
+        {
+          "concurrency": 8,
+          "round": 2,
+          "median": 1.0796101996675134,
+          "maximum": 1.0798862166702747
+        }
+      ]
+    },
+    "whole-A1": {
+      "status": "pass",
+      "rates": {
+        "1": 103.24754339415459,
+        "4": 467.62330753816525,
+        "8": 928.6812441248968
+      },
+      "complete_requests": 39,
+      "output_tokens": 4992,
+      "binary_sha256": "eb2772bd1cb363022aef0b28f38e478d7ecda0bfe1b81bfd3953e477f53462dd",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "production_unchanged": true,
+      "production_apis": "pass before/during/after",
+      "overlap_samples": 14,
+      "mixed_holdout_rounds": 7,
+      "minimum_available_gib": 18.31680679321289,
+      "maximum_production_health_seconds": 0.0031007789075374603,
+      "burst_latency_seconds": [
+        {
+          "concurrency": 1,
+          "round": 0,
+          "median": 1.24410180747509,
+          "maximum": 1.24410180747509
+        },
+        {
+          "concurrency": 1,
+          "round": 1,
+          "median": 1.2565762232989073,
+          "maximum": 1.2565762232989073
+        },
+        {
+          "concurrency": 1,
+          "round": 2,
+          "median": 1.215738007798791,
+          "maximum": 1.215738007798791
+        },
+        {
+          "concurrency": 4,
+          "round": 0,
+          "median": 1.101483067497611,
+          "maximum": 1.1017462275922298
+        },
+        {
+          "concurrency": 4,
+          "round": 1,
+          "median": 1.1052608294412494,
+          "maximum": 1.1059515327215195
+        },
+        {
+          "concurrency": 4,
+          "round": 2,
+          "median": 1.0729161482304335,
+          "maximum": 1.0733218677341938
+        },
+        {
+          "concurrency": 8,
+          "round": 0,
+          "median": 1.1058313511312008,
+          "maximum": 1.106902863830328
+        },
+        {
+          "concurrency": 8,
+          "round": 1,
+          "median": 1.1140519715845585,
+          "maximum": 1.1158625446259975
+        },
+        {
+          "concurrency": 8,
+          "round": 2,
+          "median": 1.079269484616816,
+          "maximum": 1.0798444040119648
+        }
+      ]
+    },
+    "whole-B1": {
+      "status": "pass",
+      "rates": {
+        "1": 108.15899295345406,
+        "4": 484.14715449184996,
+        "8": 960.2188076983223
+      },
+      "complete_requests": 39,
+      "output_tokens": 4992,
+      "binary_sha256": "7cdcd7cfdb7a349c07455204c51743ee1ca6d69e27aee54420520ec6d530c2da",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "production_unchanged": true,
+      "production_apis": "pass before/during/after",
+      "overlap_samples": 17,
+      "mixed_holdout_rounds": 7,
+      "minimum_available_gib": 18.34526824951172,
+      "maximum_production_health_seconds": 0.0024973228573799133,
+      "burst_latency_seconds": [
+        {
+          "concurrency": 1,
+          "round": 0,
+          "median": 1.1900641117244959,
+          "maximum": 1.1900641117244959
+        },
+        {
+          "concurrency": 1,
+          "round": 1,
+          "median": 1.1990225296467543,
+          "maximum": 1.1990225296467543
+        },
+        {
+          "concurrency": 1,
+          "round": 2,
+          "median": 1.1583717353641987,
+          "maximum": 1.1583717353641987
+        },
+        {
+          "concurrency": 4,
+          "round": 0,
+          "median": 1.0663895476609468,
+          "maximum": 1.0665411092340946
+        },
+        {
+          "concurrency": 4,
+          "round": 1,
+          "median": 1.0691838562488556,
+          "maximum": 1.0697496961802244
+        },
+        {
+          "concurrency": 4,
+          "round": 2,
+          "median": 1.0325689762830734,
+          "maximum": 1.0330624785274267
+        },
+        {
+          "concurrency": 8,
+          "round": 0,
+          "median": 1.0705048711970448,
+          "maximum": 1.0712575651705265
+        },
+        {
+          "concurrency": 8,
+          "round": 1,
+          "median": 1.0758259491994977,
+          "maximum": 1.076950341463089
+        },
+        {
+          "concurrency": 8,
+          "round": 2,
+          "median": 1.045318559743464,
+          "maximum": 1.045975998044014
+        }
+      ]
+    },
+    "whole-B2": {
+      "status": "pass",
+      "rates": {
+        "1": 107.92724240004637,
+        "4": 483.87473599033535,
+        "8": 961.5348134440206
+      },
+      "complete_requests": 39,
+      "output_tokens": 4992,
+      "binary_sha256": "7cdcd7cfdb7a349c07455204c51743ee1ca6d69e27aee54420520ec6d530c2da",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "production_unchanged": true,
+      "production_apis": "pass before/during/after",
+      "overlap_samples": 16,
+      "mixed_holdout_rounds": 7,
+      "minimum_available_gib": 18.394725799560547,
+      "maximum_production_health_seconds": 0.002261850982904434,
+      "burst_latency_seconds": [
+        {
+          "concurrency": 1,
+          "round": 0,
+          "median": 1.1909082774072886,
+          "maximum": 1.1909082774072886
+        },
+        {
+          "concurrency": 1,
+          "round": 1,
+          "median": 1.1999583914875984,
+          "maximum": 1.1999583914875984
+        },
+        {
+          "concurrency": 1,
+          "round": 2,
+          "median": 1.1632465850561857,
+          "maximum": 1.1632465850561857
+        },
+        {
+          "concurrency": 4,
+          "round": 0,
+          "median": 1.0656893020495772,
+          "maximum": 1.065873285755515
+        },
+        {
+          "concurrency": 4,
+          "round": 1,
+          "median": 1.069892673753202,
+          "maximum": 1.0704293940216303
+        },
+        {
+          "concurrency": 4,
+          "round": 2,
+          "median": 1.0342136062681675,
+          "maximum": 1.0346408132463694
+        },
+        {
+          "concurrency": 8,
+          "round": 0,
+          "median": 1.0696491468697786,
+          "maximum": 1.0711118560284376
+        },
+        {
+          "concurrency": 8,
+          "round": 1,
+          "median": 1.0768040334805846,
+          "maximum": 1.077706266194582
+        },
+        {
+          "concurrency": 8,
+          "round": 2,
+          "median": 1.0411322237923741,
+          "maximum": 1.0416760053485632
+        }
+      ]
+    },
+    "whole-A2": {
+      "status": "pass",
+      "rates": {
+        "1": 103.61157203458893,
+        "4": 466.5027980698904,
+        "8": 927.4035877175174
+      },
+      "complete_requests": 39,
+      "output_tokens": 4992,
+      "binary_sha256": "eb2772bd1cb363022aef0b28f38e478d7ecda0bfe1b81bfd3953e477f53462dd",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "production_unchanged": true,
+      "production_apis": "pass before/during/after",
+      "overlap_samples": 14,
+      "mixed_holdout_rounds": 7,
+      "minimum_available_gib": 18.40497589111328,
+      "maximum_production_health_seconds": 0.002617405727505684,
+      "burst_latency_seconds": [
+        {
+          "concurrency": 1,
+          "round": 0,
+          "median": 1.2406673040241003,
+          "maximum": 1.2406673040241003
+        },
+        {
+          "concurrency": 1,
+          "round": 1,
+          "median": 1.251193417236209,
+          "maximum": 1.251193417236209
+        },
+        {
+          "concurrency": 1,
+          "round": 2,
+          "median": 1.2111438494175673,
+          "maximum": 1.2111438494175673
+        },
+        {
+          "concurrency": 4,
+          "round": 0,
+          "median": 1.1044005304574966,
+          "maximum": 1.1048945430666208
+        },
+        {
+          "concurrency": 4,
+          "round": 1,
+          "median": 1.1099059069529176,
+          "maximum": 1.1101587302982807
+        },
+        {
+          "concurrency": 4,
+          "round": 2,
+          "median": 1.0732913352549076,
+          "maximum": 1.073478503152728
+        },
+        {
+          "concurrency": 8,
+          "round": 0,
+          "median": 1.1084195338189602,
+          "maximum": 1.1096330024302006
+        },
+        {
+          "concurrency": 8,
+          "round": 1,
+          "median": 1.1153027955442667,
+          "maximum": 1.115698292851448
+        },
+        {
+          "concurrency": 8,
+          "round": 2,
+          "median": 1.0800974108278751,
+          "maximum": 1.0824368931353092
+        }
+      ]
+    },
+    "head-A1": {
+      "status": "pass",
+      "rates": {
+        "1": 107.52040841944385,
+        "4": 484.2854857192253,
+        "8": 961.3453169923429
+      },
+      "complete_requests": 39,
+      "output_tokens": 4992,
+      "binary_sha256": "7cdcd7cfdb7a349c07455204c51743ee1ca6d69e27aee54420520ec6d530c2da",
+      "controller_manifest_sha256": "cbadd8d9002d800f35e46878fc97bb4d34f1eeb82cd0bfff5406e1b58126f016",
+      "production_unchanged": true,
+      "production_apis": "pass before/during/after",
+      "overlap_samples": 15,
+      "mixed_holdout_rounds": 7,
+      "minimum_available_gib": 18.354366302490234,
+      "maximum_production_health_seconds": 0.0029268916696310043,
+      "burst_latency_seconds": [
+        {
+          "concurrency": 1,
+          "round": 0,
+          "median": 1.1983032152056694,
+          "maximum": 1.1983032152056694
+        },
+        {
+          "concurrency": 1,
+          "round": 1,
+          "median": 1.2045808397233486,
+          "maximum": 1.2045808397233486
+        },
+        {
+          "concurrency": 1,
+          "round": 2,
+          "median": 1.1658977512270212,
+          "maximum": 1.1658977512270212
+        },
+        {
+          "concurrency": 4,
+          "round": 0,
+          "median": 1.0637808591127396,
+          "maximum": 1.0642228815704584
+        },
+        {
+          "concurrency": 4,
+          "round": 1,
+          "median": 1.0683631161227822,
+          "maximum": 1.0687237065285444
+        },
+        {
+          "concurrency": 4,
+          "round": 2,
+          "median": 1.0332855945453048,
+          "maximum": 1.0338435918092728
+        },
+        {
+          "concurrency": 8,
+          "round": 0,
+          "median": 1.0711614741012454,
+          "maximum": 1.0731564089655876
+        },
+        {
+          "concurrency": 8,
+          "round": 1,
+          "median": 1.0749487206339836,
+          "maximum": 1.0753891244530678
+        },
+        {
+          "concurrency": 8,
+          "round": 2,
+          "median": 1.040855959057808,
+          "maximum": 1.041038991883397
+        }
+      ]
+    }
+  },
+  "candidates": {
+    "1": {
+      "description": "cuBLASLt dense projections, no split-K",
+      "source_sha256": {
+        "crates/spark-qwen/src/engine.rs": "3a595ccbe42feb381a8928e6197d7a0a06679238b1ede9a444e70d234ee8ae69",
+        "crates/spark-qwen/src/cuda.rs": "ecf648a57fffb2799baf577420ddff812f750f74c5cf5d233d8191abd358f06d",
+        "crates/spark-qwen/csrc/qwen.cu": "988d8286442fb55137364cb7ee55da2be91a1bef060b3464d9f5e43fffaaf9f3",
+        "crates/spark-qwen/build.rs": "cdb35c3ef3dcdcce3c353449711a985803eddcf22ee0730b10396ec9b5406fe0"
+      },
+      "binary_sha256": "3db1d7b9a91c289c9ebb535e3421714c45f5c52e343c8fe70544fb00cc241f78",
+      "reference_cases": 6,
+      "guard_status": "pass"
+    },
+    "2": {
+      "description": "Full-step CUDA graphs with stable device position",
+      "source_sha256": {
+        "crates/spark-qwen/src/engine.rs": "db890c8862a7d1c6ab517a3879f770f243ccb5b40bcc227eef99481caac196d9",
+        "crates/spark-qwen/src/cuda.rs": "8b366f494062ec63a26e057b60e51bb01e62471d2740fb498d7962d120cde29f",
+        "crates/spark-qwen/csrc/qwen.cu": "5a372f8c730e2ab252755a536c72206f64ac26cd2b2d1501f811b00bdcf2c5d1",
+        "crates/spark-qwen/build.rs": "0318f41f76795cf4e3071b6740c5ec9dfcbd73c840efdf2ef7113a104026d43e"
+      },
+      "binary_sha256": "7cdcd7cfdb7a349c07455204c51743ee1ca6d69e27aee54420520ec6d530c2da",
+      "reference_cases": 6,
+      "guard_status": "pass"
+    },
+    "3": {
+      "description": "cuBLASLt FP32 final projection atop full-step graphs",
+      "source_sha256": {
+        "crates/spark-qwen/src/engine.rs": "db890c8862a7d1c6ab517a3879f770f243ccb5b40bcc227eef99481caac196d9",
+        "crates/spark-qwen/src/cuda.rs": "8b366f494062ec63a26e057b60e51bb01e62471d2740fb498d7962d120cde29f",
+        "crates/spark-qwen/csrc/qwen.cu": "5f4f3d56ddd1600fb4a9faa87c3c9b483229b9f1363c1890aaf4b973d89e7d7d",
+        "crates/spark-qwen/build.rs": "cdb35c3ef3dcdcce3c353449711a985803eddcf22ee0730b10396ec9b5406fe0"
+      },
+      "binary_sha256": "942c05af8690e24ef47e7470cb454c592bb75fdd82cec79f103a8a4ab2e31a6b",
+      "reference_cases": 6,
+      "guard_status": "pass"
+    }
+  },
+  "whole_step_decision": {
+    "accepted": true,
+    "decision": "retain for review only",
+    "concurrency": {
+      "4": {
+        "rates_abba": [
+          467.62330753816525,
+          484.14715449184996,
+          483.87473599033535,
+          466.5027980698904
+        ],
+        "mean_gain": 0.03628609100059954,
+        "baseline_spread": 0.002401935150037282,
+        "pass": true
+      },
+      "8": {
+        "rates_abba": [
+          928.6812441248968,
+          960.2188076983223,
+          961.5348134440206,
+          927.4035877175174
+        ],
+        "mean_gain": 0.035380273667095175,
+        "baseline_spread": 0.0013776703306958016,
+        "pass": true
+      }
+    }
+  },
+  "whole_step_parity": [
+    {
+      "name": "whole-B1",
+      "matching": 39,
+      "differences": []
+    },
+    {
+      "name": "whole-B2",
+      "matching": 39,
+      "differences": []
+    },
+    {
+      "name": "whole-A2",
+      "matching": 39,
+      "differences": []
+    }
+  ],
+  "dense_early_rejection": {
+    "accepted": false,
+    "decision": "early rejection after complete first candidate matrix",
+    "differences": [],
+    "gains": {
+      "4": -0.003674068528017882,
+      "8": 0.000359348552396499
+    }
+  },
+  "limits": [
+    "Shared production hardware; historical vLLM targets not rerun.",
+    "HTTP time to first token and hardware stall counters unmeasured.",
+    "No DeepSeek, distributed GPU, sustained release or full API qualification.",
+    "No production deployment or stable artifact change."
+  ]
+}

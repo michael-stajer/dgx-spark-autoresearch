@@ -76,9 +76,6 @@ impl Store {
     }
 }
 struct Layer {
-    pre_graphs: [Option<CudaGraph>; 8],
-    post_graphs: [Option<CudaGraph>; 8],
-    warmed: [bool; 8],
     norm: DeviceBuf<u16>,
     qkv: DeviceBuf<u16>,
     qn: DeviceBuf<u16>,
@@ -91,6 +88,9 @@ struct Layer {
     vc: DeviceBuf<u16>,
 }
 pub struct Engine {
+    step_graphs: [Option<CudaGraph>; 16],
+    step_warmed: [bool; 16],
+    position: DeviceBuf<u32>,
     stream: CudaStream,
     blas: CublasHandle,
     layers: Vec<Layer>,
@@ -192,9 +192,6 @@ impl Engine {
             let mut gu = store.tensor(&format!("{p}.mlp.gate_proj.weight"), &[I, D])?;
             gu.extend(store.tensor(&format!("{p}.mlp.up_proj.weight"), &[I, D])?);
             layers.push(Layer {
-                pre_graphs: std::array::from_fn(|_| None),
-                post_graphs: std::array::from_fn(|_| None),
-                warmed: [false; 8],
                 norm: load(&format!("{p}.input_layernorm.weight"), &[D])?,
                 qkv: upload(&qkv, &stream)?,
                 qn: load(&format!("{p}.self_attn.q_norm.weight"), &[HD])?,
@@ -214,7 +211,11 @@ impl Engine {
         weight_bytes += host_embed.len() * 2 + LAYERS * (QKV * D + 2 * I * D) * 2;
         let tokenizer = Tokenizer::from_file(path.join("tokenizer.json"))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let position = DeviceBuf::alloc(1)?;
         Ok(Self {
+            step_graphs: std::array::from_fn(|_| None),
+            step_warmed: [false; 16],
+            position,
             stream,
             blas,
             layers,
@@ -255,7 +256,6 @@ impl Engine {
         );
         let b = ids.len() as i32;
         let st = self.stream.raw();
-        let blas = self.blas.raw();
         let host: Vec<u16> = ids
             .iter()
             .flat_map(|&id| {
@@ -265,53 +265,75 @@ impl Engine {
             })
             .collect();
         self.h.copy_from_host(&host, &self.stream)?;
+        self.position.copy_from_host(&[pos as u32], &self.stream)?;
+        let slot = usize::from(output) * 8 + ids.len() - 1;
+        if let Some(graph) = &self.step_graphs[slot] {
+            graph.launch(st)?;
+        } else {
+            let capture = self.step_warmed[slot];
+            if capture {
+                CudaGraph::begin(st)?;
+            }
+            self.launch_step(b, output)?;
+            if capture {
+                let graph = CudaGraph::finish(st)?;
+                graph.launch(st)?;
+                self.step_graphs[slot] = Some(graph);
+            }
+            self.step_warmed[slot] = true;
+        }
+        if !output {
+            self.stream.sync()?;
+            return Ok(Vec::new());
+        }
+        let mut next = vec![0u32; ids.len()];
+        self.selection.copy_to_host(&mut next, &self.stream)?;
+        ensure!(
+            next.iter().all(|&id| (id as usize) < VOCAB),
+            "nonfinite logits"
+        );
+        Ok(next)
+    }
+    // Launch only device operations. Position lives in a stable device buffer,
+    // so one graph per batch/output mode can replay at every cache position.
+    fn launch_step(&mut self, b: i32, output: bool) -> Result<()> {
+        let st = self.stream.raw();
+        let blas = self.blas.raw();
         unsafe {
             for l in &mut self.layers {
-                if let Some(graph) = &l.pre_graphs[ids.len() - 1] {
-                    graph.launch(st)?;
-                } else {
-                    if l.warmed[ids.len() - 1] {
-                        CudaGraph::begin(st)?;
-                    }
-                    check(
-                        cuda::sq_rmsnorm_f16(
-                            self.h.as_ptr(),
-                            l.norm.as_ptr(),
-                            self.n.as_mut_ptr(),
-                            b,
-                            D as i32,
-                            1e-6,
-                            st,
-                        ),
-                        "norm",
-                    )?;
-                    check(
-                        cuda::sq_gemm_f16(
-                            blas,
-                            self.n.as_ptr(),
-                            l.qkv.as_ptr(),
-                            self.q.as_mut_ptr(),
-                            b,
-                            QKV as i32,
-                            D as i32,
-                        ),
-                        "qkv",
-                    )?;
-                    if l.warmed[ids.len() - 1] {
-                        let graph = CudaGraph::finish(st)?;
-                        graph.launch(st)?;
-                        l.pre_graphs[ids.len() - 1] = Some(graph);
-                    }
-                }
                 check(
-                    cuda::sq_qk_cache(
+                    cuda::sq_rmsnorm_f16(
+                        self.h.as_ptr(),
+                        l.norm.as_ptr(),
+                        self.n.as_mut_ptr(),
+                        b,
+                        D as i32,
+                        1e-6,
+                        st,
+                    ),
+                    "norm",
+                )?;
+                check(
+                    cuda::sq_gemm_f16(
+                        blas,
+                        self.n.as_ptr(),
+                        l.qkv.as_ptr(),
+                        self.q.as_mut_ptr(),
+                        b,
+                        QKV as i32,
+                        D as i32,
+                    ),
+                    "qkv",
+                )?;
+                check(
+                    cuda::sq_qk_cache_position(
                         self.q.as_mut_ptr(),
                         l.qn.as_ptr(),
                         l.kn.as_ptr(),
                         l.kc.as_mut_ptr(),
                         l.vc.as_mut_ptr(),
                         b,
-                        pos as i32,
+                        self.position.as_ptr(),
                         CAP as i32,
                         NQ as i32,
                         NK as i32,
@@ -321,13 +343,13 @@ impl Engine {
                     "qk cache",
                 )?;
                 check(
-                    cuda::sq_attention(
+                    cuda::sq_attention_position(
                         self.q.as_ptr(),
                         l.kc.as_ptr(),
                         l.vc.as_ptr(),
                         self.a.as_mut_ptr(),
                         b,
-                        pos as i32,
+                        self.position.as_ptr(),
                         CAP as i32,
                         NQ as i32,
                         NK as i32,
@@ -335,99 +357,85 @@ impl Engine {
                     ),
                     "attention",
                 )?;
-                if let Some(graph) = &l.post_graphs[ids.len() - 1] {
-                    graph.launch(st)?;
-                } else {
-                    if l.warmed[ids.len() - 1] {
-                        CudaGraph::begin(st)?;
-                    }
-                    check(
-                        cuda::sq_gemm_f16(
-                            blas,
-                            self.a.as_ptr(),
-                            l.o.as_ptr(),
-                            self.o.as_mut_ptr(),
-                            b,
-                            D as i32,
-                            (NQ * HD) as i32,
-                        ),
-                        "o",
-                    )?;
-                    check(
-                        cuda::sq_residual_add_f16(
-                            self.h.as_mut_ptr(),
-                            self.o.as_ptr(),
-                            ids.len() * D,
-                            st,
-                        ),
-                        "attn residual",
-                    )?;
-                    check(
-                        cuda::sq_rmsnorm_f16(
-                            self.h.as_ptr(),
-                            l.post.as_ptr(),
-                            self.n.as_mut_ptr(),
-                            b,
-                            D as i32,
-                            1e-6,
-                            st,
-                        ),
-                        "post norm",
-                    )?;
-                    check(
-                        cuda::sq_gemm_f16(
-                            blas,
-                            self.n.as_ptr(),
-                            l.gu.as_ptr(),
-                            self.gu.as_mut_ptr(),
-                            b,
-                            (2 * I) as i32,
-                            D as i32,
-                        ),
-                        "gate up",
-                    )?;
-                    check(
-                        cuda::sq_swiglu_packed_f16(
-                            self.gu.as_ptr(),
-                            self.sw.as_mut_ptr(),
-                            b,
-                            I as i32,
-                            st,
-                        ),
-                        "swiglu",
-                    )?;
-                    check(
-                        cuda::sq_gemm_f16(
-                            blas,
-                            self.sw.as_ptr(),
-                            l.down.as_ptr(),
-                            self.o.as_mut_ptr(),
-                            b,
-                            D as i32,
-                            I as i32,
-                        ),
-                        "down",
-                    )?;
-                    check(
-                        cuda::sq_residual_add_f16(
-                            self.h.as_mut_ptr(),
-                            self.o.as_ptr(),
-                            ids.len() * D,
-                            st,
-                        ),
-                        "ffn residual",
-                    )?;
-                    if l.warmed[ids.len() - 1] {
-                        let graph = CudaGraph::finish(st)?;
-                        graph.launch(st)?;
-                        l.post_graphs[ids.len() - 1] = Some(graph);
-                    }
-                }
-                l.warmed[ids.len() - 1] = true;
+                check(
+                    cuda::sq_gemm_f16(
+                        blas,
+                        self.a.as_ptr(),
+                        l.o.as_ptr(),
+                        self.o.as_mut_ptr(),
+                        b,
+                        D as i32,
+                        (NQ * HD) as i32,
+                    ),
+                    "o",
+                )?;
+                check(
+                    cuda::sq_residual_add_f16(
+                        self.h.as_mut_ptr(),
+                        self.o.as_ptr(),
+                        b as usize * D,
+                        st,
+                    ),
+                    "attn residual",
+                )?;
+                check(
+                    cuda::sq_rmsnorm_f16(
+                        self.h.as_ptr(),
+                        l.post.as_ptr(),
+                        self.n.as_mut_ptr(),
+                        b,
+                        D as i32,
+                        1e-6,
+                        st,
+                    ),
+                    "post norm",
+                )?;
+                check(
+                    cuda::sq_gemm_f16(
+                        blas,
+                        self.n.as_ptr(),
+                        l.gu.as_ptr(),
+                        self.gu.as_mut_ptr(),
+                        b,
+                        (2 * I) as i32,
+                        D as i32,
+                    ),
+                    "gate up",
+                )?;
+                check(
+                    cuda::sq_swiglu_packed_f16(
+                        self.gu.as_ptr(),
+                        self.sw.as_mut_ptr(),
+                        b,
+                        I as i32,
+                        st,
+                    ),
+                    "swiglu",
+                )?;
+                check(
+                    cuda::sq_gemm_f16(
+                        blas,
+                        self.sw.as_ptr(),
+                        l.down.as_ptr(),
+                        self.o.as_mut_ptr(),
+                        b,
+                        D as i32,
+                        I as i32,
+                    ),
+                    "down",
+                )?;
+                check(
+                    cuda::sq_residual_add_f16(
+                        self.h.as_mut_ptr(),
+                        self.o.as_ptr(),
+                        b as usize * D,
+                        st,
+                    ),
+                    "ffn residual",
+                )?;
             }
             if !output {
-                self.stream.sync()?;
-                return Ok(Vec::new());
+                return Ok(());
             }
             check(
                 cuda::sq_rmsnorm_f16(
@@ -468,13 +476,7 @@ impl Engine {
             },
             "finite argmax",
         )?;
-        let mut next = vec![0u32; ids.len()];
-        self.selection.copy_to_host(&mut next, &self.stream)?;
-        ensure!(
-            next.iter().all(|&id| (id as usize) < VOCAB),
-            "nonfinite logits"
-        );
-        Ok(next)
+        Ok(())
     }
     pub fn generate(&mut self, prompts: &[String], max: usize, ignore_eos: bool) -> Result<Value> {
         ensure!(
