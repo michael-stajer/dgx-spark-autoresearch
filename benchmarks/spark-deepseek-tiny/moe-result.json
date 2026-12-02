@@ -1,0 +1,23 @@
+{
+  "status": "pass",
+  "cases": 27,
+  "moe_cases": 25,
+  "local_rank_cases": 2,
+  "output_values": 28800,
+  "nonidentical_values": 0,
+  "invalid_inputs": 15,
+  "oracle_mutations_detected": {
+    "shared_twice": 47,
+    "bf16_partial_reduction": 1,
+    "route_slot_mismatch": 128,
+    "shared_omitted": 51
+  },
+  "reference_sha256": "d2d74d5e4162679c06f53688e314aa86f0b01c64e80a6a99ec2ef3c2a9b85010",
+  "component_reference_sha256": "f8fc1339d337e86613add1571721c683324a721f3ab25ac7fcf0a53435585e04",
+  "binary_sha256": "f467d494eef3b1a1c2eb63df9fa41e910e00234f2491061bc7c44fe6d7ec23ea",
+  "synthetic_moe": true,
+  "router_projection": false,
+  "full_model": false,
+  "real_checkpoint": false,
+  "distributed": false
+}

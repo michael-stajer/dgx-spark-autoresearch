@@ -1,0 +1,20 @@
+{
+  "status": "pass",
+  "cases": 24,
+  "output_values": 103168,
+  "nonidentical_values": 0,
+  "invalid_inputs": 9,
+  "reference_sha256": "5530276330df59487a99e819a7f039b94afcbf6dbc00abc013adc8680135f231",
+  "binary_sha256": "f467d494eef3b1a1c2eb63df9fa41e910e00234f2491061bc7c44fe6d7ec23ea",
+  "comparison": "exact BF16 layer outputs and KV cache",
+  "hidden_size": 128,
+  "heads": 1,
+  "head_dim": 128,
+  "rope_dim": 64,
+  "positions_through": 15,
+  "compression": false,
+  "supplied_frequencies": true,
+  "reduced_attention_layer": true,
+  "full_model": false,
+  "real_checkpoint": false
+}

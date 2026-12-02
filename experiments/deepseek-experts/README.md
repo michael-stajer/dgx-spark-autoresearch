@@ -1,8 +1,8 @@
-# GB10 DeepSeek V4 expert arithmetic
+# GB10 DeepSeek V4 correctness fixtures
 
 This standalone Rust/CUDA fixture advances the V4 Spark port after the routing fixture.
-It implements a complete **synthetic single routed expert**, using the installed V4 reference arithmetic.
-It does not load checkpoint weights or execute a transformer, MoE layer, or distributed model.
+It covers native arithmetic, reduced layers and one-block synthetic generation using the installed V4 reference.
+The private real-expert test reads one checkpoint expert. It never loads the production model.
 
 ## Implemented
 
@@ -34,7 +34,8 @@ Keep the evaluator outside candidate-edit scope and freeze its hash before optim
 
 Input is one JSON object per line. The reference generates all four modes:
 `0` activation, `1` prequantized projection, `2` activation quantization, `3` complete synthetic expert.
-Rows are bounded to 1–8. Full-expert input/hidden widths are multiples of 128, up to 512.
+Rows are bounded to 1–8. Synthetic expert widths are multiples of128 through512.
+One additional shape qualifies a real checkpoint expert: one row, width4096 and hidden width2048.
 Quantized projection tests accept bounded finite scale ranges; this is not a general checkpoint loader.
 Invalid shapes, NaN FP8 codes and unsupported scale ranges fail closed.
 
@@ -42,8 +43,7 @@ See the sanitized qualification and production closeout in `../../benchmarks/spa
 Projection, quantization and complete-expert fixtures require exact outputs.
 Activation permits one BF16 relative ULP; the recorded run had zero differences.
 
-Next: independent real-weight parity, routed/shared expert composition, attention and Hyper-Connections,
-then tiny end-to-end V4 and two-rank execution. Full-model output quality and API parity remain release gates.
+Full production-model quality, API parity and distributed performance remain release gates.
 Preserve upstream attribution and its unresolved distribution terms.
 
 ## Routed and shared MoE composition
@@ -88,6 +88,58 @@ Twelve independent cases pass with33,904 compared values, seven invalid inputs a
 All final synthetic MoE outputs match exactly; gate selection ties use ascending IDs, still requiring real-checkpoint parity.
 The first negative-logit oracle case underflowed; it was moved to rejection tests, retaining nonzero tiny-score coverage.
 
-Attention, Hyper-Connections, checkpoint loading and generation remain absent.
+The later sections add HC, attention and tiny generation. Full checkpoint loading remains absent.
 This fixture establishes expert-parallel arithmetic on two actual GPUs, not distributed transformer inference.
 No performance claim or production deployment follows from these correctness tests.
+
+## HC, attention and tiny generation
+
+The reduced path now composes the following native Rust/CUDA operations:
+
+- Four-stream Hyper-Connections,20 Sinkhorn iterations, RMSNorm, gate routing and the complete FFN branch.
+- Sparse attention with a learned denominator-only sink and BF16 probabilities before the value product.
+- Reduced uncompressed attention: FP8 projections, BF16 query normalization, RoPE and64-value KV quantization.
+- KV cache updates, inverse RoPE and BF16/FP8 output projections.
+- One reduced block, embeddings, HC output head, final normalization, FP32 vocabulary logits and greedy generation.
+
+The generator uses synthetic weights, a16-token vocabulary, width128 and one attention head of width128.
+Its first layer uses hash routing and no compression, following the installed V4 first-layer path.
+Each allowed token selects six experts from a sparse bank in the full0..255 expert namespace.
+These random weights have no language ability. There is no tokenizer, trained small checkpoint or HTTP server.
+Production V4's multi-head projections, compression/indexer, full checkpoint loading and DSpark remain unqualified.
+
+Modes7–11 select HC, complete FFN, sparse attention, reduced attention layer and tiny generation, respectively.
+The attention core separately tests64 heads and head width512; the assembled reduced layer uses one128-wide head.
+Generation accepts one initial token per batch row and returns up to four new tokens, logits and cache state.
+Batch rows are not concurrent HTTP requests and do not establish serving throughput.
+
+```sh
+python3 hc_reference.py target/release/spark-deepseek-experts hc.json
+python3 attention_reference.py target/release/spark-deepseek-experts attention.json
+python3 layer_reference.py target/release/spark-deepseek-experts layer.json
+python3 real_expert_reference.py target/release/spark-deepseek-experts /read-only/checkpoint real.json
+python3 tiny_reference.py --prepare /protected/tiny-prepared.json
+chmod 444 /protected/tiny-prepared.json
+python3 tiny_reference.py --evaluate target/release/spark-deepseek-experts tiny.json /protected/tiny-prepared.json
+python3 tiny_reference.py --evaluate target/release/spark-deepseek-experts linked.json /protected/tiny-prepared.json \
+  worker-host /absolute/path/to/identical/worker-binary
+```
+
+Freeze reference source, prepared data and candidate source hashes outside candidate-edit scope before GPU trials.
+Preparation runs on a CPU. Evaluation checks every generated token, all FP32 logits and the complete BF16 cache.
+Keep these checks inside the external idle-queue, health, memory, deadline and fingerprint guard.
+Production work arriving during a trial aborts that trial; completed component receipts retain their own binary hashes.
+Split qualification into short cycles instead of weakening the production guard.
+
+The native Rust coordinator supports an explicit trusted worker configuration in the fixture input.
+It partitions global expert IDs0..127 and128..255 across two GPUs during each FFN evaluation.
+The worker receives only its weights. FP32 partials return through bounded SSH and reduce before adding the shared expert.
+Both ranks run independently; each remote process has a10-second service limit and the existing resource limits.
+Requests stay below2MiB; four generated tokens permit at most four remote requests per generation.
+Invalid workers return an error with no partial generation response.
+This transient SSH transport establishes correctness; it is not a production collective or an efficient serving backend.
+
+The HC baseline uses double-precision exponentials followed by FP32 rounding to resolve an observed BF16 boundary mismatch.
+This is an inspectable correctness choice, not a performance optimization.
+The scalar projections, frequent allocations and host transfers also prioritize semantics over speed.
+No new token-throughput improvement is claimed.

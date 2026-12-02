@@ -1,0 +1,17 @@
+{
+  "cycles": [
+    {
+      "elapsed_seconds": 36.266,
+      "reason": "Production inference became active during combined final regression",
+      "action": "Killed experimental process group; stopped remote transient worker",
+      "performance_result": null
+    },
+    {
+      "elapsed_seconds": 5.715,
+      "reason": "Production inference became active during the gate regression retry",
+      "action": "Killed experimental process group; stopped remote transient worker",
+      "performance_result": null
+    }
+  ],
+  "resolution": "Completed smaller guarded cycles and CPU-prepared frozen generation references, retaining strict production-busy aborts."
+}

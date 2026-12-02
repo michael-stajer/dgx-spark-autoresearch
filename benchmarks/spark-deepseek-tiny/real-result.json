@@ -1,0 +1,27 @@
+{
+  "status": "pass",
+  "cases": 1,
+  "checkpoint_expert": "layers.3.ffn.experts.0",
+  "rows": 1,
+  "dim": 4096,
+  "hidden": 2048,
+  "output_values": 4096,
+  "nonidentical_values": 0,
+  "route_weight": 0.25,
+  "inputs": "synthetic bounded BF16 activations; actual checkpoint expert weights",
+  "tensor_sha256": {
+    "w1": "a40fb64af3da643c01af3abb1774286d76c754b70d703fcca35fc7c1b936536b",
+    "s1": "6198987b83c41053228c1824de8d41bcb2dde61e8a4feaff58168a57097dd249",
+    "w3": "d46225288e140c4fc3365661db052c6876eae7154ab489ce2f8a99ae3628e360",
+    "s3": "bf9b5cee6fdb14e7ae4c9664595a86fa0778105ce0abd3f2d2ac50ffeb7fd169",
+    "w2": "68ace03bb19dd09bb0a552bbed8742694976c21d0a1fcb8ec2c71211748ca234",
+    "s2": "9f65e5d881743404da2abde08b6234292f6cf67cd7bc16cf408fdc1d2f31fec8"
+  },
+  "reference_seconds": 5.4237766191363335,
+  "elapsed_seconds": 6.663030885159969,
+  "reference_sha256": "8691fcb59d4d20a4a36b101406a41c8450431d62fc46cd15fae68677b93f77d9",
+  "binary_sha256": "f467d494eef3b1a1c2eb63df9fa41e910e00234f2491061bc7c44fe6d7ec23ea",
+  "full_model": false,
+  "quality_qualification": false,
+  "throughput_claim": false
+}
