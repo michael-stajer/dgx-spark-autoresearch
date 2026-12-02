@@ -1,5 +1,5 @@
-//! Indexer arithmetic fixture. Learned projections and distributed reduction remain separate.
-use crate::{floats, layer, size};
+//! Bounded learned indexer fixture. Distributed score reduction remains separate.
+use crate::{bytes, floats, layer, size};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 unsafe extern "C" {
@@ -85,4 +85,82 @@ pub fn run(v: &Value, rows: usize, dim: usize, select: bool) -> Result<Value> {
         json!({"query":rotated,"scores":scores,"indices":indices,"full_model":false,
         "learned_projections":false,"distributed_indexer":false,"tie_policy":"ascending ID"}),
     )
+}
+
+/// Reduced learned indexer with the checkpoint precision order. Cache is chronological.
+pub fn learned(v: &Value, rows: usize, input_dim: usize) -> Result<Value> {
+    ensure!(
+        input_dim >= 128 && input_dim <= 4096 && input_dim % 128 == 0,
+        "indexer input width must be a multiple of128 through4096"
+    );
+    let heads = size(v, "heads", 1, 64)?;
+    let rank = size(v, "rank", 128, 1024)?;
+    ensure!(rank % 128 == 0, "query rank must be divisible by128");
+    let x = bounded(&v["input"], rows * input_dim)?;
+    let qr = bounded(&v["qr"], rows * rank)?;
+    let width = heads * 128;
+    let codes = bytes(&v["wqb"]["weight"], width * rank)?;
+    let scales = bytes(&v["wqb"]["scale"], heads * rank / 128)?;
+    ensure!(
+        codes.iter().all(|b| b & 127 != 127) && scales.iter().all(|b| (95..=159).contains(b)),
+        "invalid indexer FP8 weights/scales"
+    );
+    let projection = layer::op(0, &qr, &[], &codes, &scales, &[], rows, width, rank)?;
+    let frequencies = floats(&v["frequencies"], 64)?;
+    ensure!(
+        frequencies.iter().all(|x| x.abs() <= 1.),
+        "invalid indexer frequencies"
+    );
+    let rope = layer::op(
+        4,
+        &projection,
+        &[],
+        &[],
+        &[],
+        &frequencies,
+        rows * heads,
+        128,
+        0,
+    )?;
+    let weights = bounded(&v["weights_proj"], heads * input_dim)?;
+    let projected = layer::op(1, &x, &weights, &[], &[], &[], rows, heads, input_dim)?;
+    let scale = (128f64).sqrt().recip() * (heads as f64).sqrt().recip();
+    let scaled = layer::op(
+        8,
+        &projected,
+        &[],
+        &[],
+        &[],
+        &[scale as f32],
+        rows,
+        heads,
+        0,
+    )?;
+    let slots = size(v, "slots", 0, 128)?;
+    let mut out = if slots == 0 {
+        ensure!(
+            v["kv"].as_array().is_some_and(|a| a.is_empty()),
+            "empty cache required"
+        );
+        ensure!(size(v, "top", 0, 0)? == 0, "empty selection required");
+        ensure!(
+            v["visible"]
+                .as_array()
+                .is_some_and(|a| a.len() == rows && a.iter().all(|x| x.as_u64() == Some(0))),
+            "empty visibility required"
+        );
+        json!({"query":layer::op(7, &rope, &[], &[], &[], &[], rows * heads, 128, 0)?, "scores":[],"indices":[],"full_model":false})
+    } else {
+        let mut request = v.clone();
+        request["input"] = json!(rope);
+        request["scaled_weights"] = json!(scaled);
+        run(&request, rows, 128, true)?
+    };
+    out["query_projection"] = json!(projection);
+    out["query_rope"] = json!(rope);
+    out["projected_weights"] = json!(projected);
+    out["scaled_weights"] = json!(scaled);
+    out["learned_projections"] = json!(true);
+    out["indexer_rope"] = json!(true);
+    Ok(out)
 }

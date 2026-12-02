@@ -1,0 +1,17 @@
+{
+  "status": "pass",
+  "cases": 19,
+  "compared_values": 160696,
+  "nonidentical_values": 0,
+  "invalid_inputs": 15,
+  "mutation_checks": 3,
+  "reference_sha256": "970dd06c33c59d383874faa0618d503cfff656e91e8fe4bcc51eec3c4e3c683f",
+  "prepared_sha256": "6885d2096da5c3635c20a5b35526c10514e04e77d827c4dce24ead6583720510",
+  "binary_sha256": "55c3e2ec599395658445fac45e51a490abf901cc771cc0d24e0a2bbbb5a631d3",
+  "comparison": "exact learned FP8 projection, BF16 RoPE/weights/scaling, FP4 query, scores and selected IDs",
+  "heads_through": 64,
+  "rank_through": 256,
+  "full_model": false,
+  "real_checkpoint": false,
+  "tie_policy": "ascending ID; installed framework ties remain unqualified"
+}

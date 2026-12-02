@@ -1,0 +1,24 @@
+{
+  "status": "pass",
+  "cases": 1,
+  "compared_values": 17408,
+  "nonidentical_values": 0,
+  "layer": 2,
+  "ratio": 4,
+  "dim": 512,
+  "input_dim": 4096,
+  "rows": 1,
+  "learned_checkpoint_projection": true,
+  "inputs": "synthetic BF16 input and prior state; real checkpoint compressor weights, APE and norm",
+  "tensor_sha256": {
+    "wkv": "0247c85dc0f6ccd8356b333c691c518eda037e350cac7cb7a6542463e6e86d76",
+    "wgate": "b2609470385caf2fe20cda729aa8b37cd3d65cdb877ca220d064c677d11c7d78",
+    "norm": "95931e541c6589fa43f2d24b8dfbb93ac6d948fbc4053786daac5dca7ff47d02",
+    "ape": "f93afef4a88371262663f89f026a48b79f7187bd9d6498742c1db2860ae73554"
+  },
+  "reference_sha256": "250f31a88beafd892995ddf89e51463389dcce89ffff6c6bb5df62fac31c81e4",
+  "prepared_sha256": "ac0592ac8cf0fa06b74ddc15681cf4da093affe8263c467b4a14b00e13a90caf",
+  "binary_sha256": "55c3e2ec599395658445fac45e51a490abf901cc771cc0d24e0a2bbbb5a631d3",
+  "full_model": false,
+  "throughput_claim": false
+}

@@ -1,5 +1,5 @@
 //! Fixed-size reduced uncompressed V4 attention layer for independent qualification.
-use crate::{attention, bytes, compressor, floats, size};
+use crate::{attention, bytes, compressor, floats, indexer, size};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 unsafe extern "C" {
@@ -89,8 +89,8 @@ pub fn run(v: &Value, rows: usize, n: usize) -> Result<Value> {
         "invalid frequencies"
     );
     let q = fp8(&x, &a["wqa"], rows)?;
-    let q = norm(&q, &a["qnorm"], rows)?;
-    let q = fp8(&q, &a["wqb"], rows)?;
+    let qr = norm(&q, &a["qnorm"], rows)?;
+    let q = fp8(&qr, &a["wqb"], rows)?;
     let q = op(3, &q, &vec![1.; 128], &[], &[], &[], rows, 128, 0)?;
     let q = op(4, &q, &[], &[], &[], &frequencies, rows, 128, 0)?;
     let kv = fp8(&x, &a["wkv"], rows)?;
@@ -111,23 +111,25 @@ pub fn run(v: &Value, rows: usize, n: usize) -> Result<Value> {
     let mut compression_state = json!(null);
     let mut compressed_cache = Vec::new();
     let mut groups = 0;
+    let mut ratio = 128;
+    let mut indexer_state = json!(null);
+    let mut indexer_cache = Vec::new();
+    let mut selection = json!(null);
     if compressed {
         let mut request = v["compressor"].clone();
         ensure!(
             request["rotate"] == false,
             "attention KV cannot use indexer rotation"
         );
-        ensure!(
-            request["ratio"] == 128,
-            "ratio4 attention needs a qualified indexer"
-        );
+        ratio = size(&request, "ratio", 4, 128)?;
+        ensure!([4, 128].contains(&ratio), "unsupported attention ratio");
         request["input_dim"] = json!(128);
         request["position"] = json!(position);
         request["seq"] = json!(1);
         request["input"] = json!(x);
         compression_state = compressor::run(&request, rows, 128, true)?;
-        let old_groups = position / 128;
-        groups = (position + 1) / 128;
+        let old_groups = position / ratio;
+        groups = (position + 1) / ratio;
         let previous = floats(&v["compressed_cache"], rows * old_groups * 128)?;
         ensure!(
             previous.iter().all(|x| x.abs() <= 100.),
@@ -152,9 +154,64 @@ pub fn run(v: &Value, rows: usize, n: usize) -> Result<Value> {
         combined.extend_from_slice(&compressed_cache[r * groups * 128..(r + 1) * groups * 128]);
     }
     let sink = floats(&a["sink"], 1)?;
-    let indices: Vec<usize> = (0..rows).flat_map(|_| 0..slots).collect();
+    let mut indices: Vec<i32> = (0..rows)
+        .flat_map(|_| (0..slots).map(|i| i as i32))
+        .collect();
+    let mut top = slots;
+    if compressed && ratio == 4 {
+        let mut req = v["indexer"]["compressor"].clone();
+        ensure!(
+            req["rotate"] == true && req["ratio"] == 4,
+            "indexer needs rotated ratio4 compressor"
+        );
+        req["input_dim"] = json!(128);
+        req["position"] = json!(position);
+        req["seq"] = json!(1);
+        req["input"] = json!(x);
+        indexer_state = compressor::run(&req, rows, 128, true)?;
+        let before = position / 4;
+        let previous = floats(&v["indexer_cache"], rows * before * 128)?;
+        ensure!(
+            previous.iter().all(|a| a.abs() <= 100.),
+            "indexer cache magnitude too large"
+        );
+        let new = floats(&indexer_state["cache"], rows * (groups - before) * 128)?;
+        for r in 0..rows {
+            indexer_cache.extend_from_slice(&previous[r * before * 128..(r + 1) * before * 128]);
+            indexer_cache.extend_from_slice(
+                &new[r * (groups - before) * 128..(r + 1) * (groups - before) * 128],
+            );
+        }
+        let selected = size(&v["indexer"], "index_topk", 1, 64)?.min(groups);
+        let mut req = v["indexer"].clone();
+        req["input"] = json!(x);
+        req["qr"] = json!(qr);
+        req["rank"] = json!(128);
+        req["frequencies"] = json!(frequencies);
+        req["slots"] = json!(groups);
+        req["top"] = json!(selected);
+        req["offset"] = json!(window_tokens);
+        req["visible"] = json!(vec![groups; rows]);
+        req["kv"] = json!(indexer_cache);
+        selection = indexer::learned(&req, rows, 128)?;
+        let chosen = selection["indices"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("selected IDs required"))?;
+        indices.clear();
+        for r in 0..rows {
+            indices.extend((0..window_tokens).map(|i| i as i32));
+            for id in &chosen[r * selected..(r + 1) * selected] {
+                indices.push(
+                    id.as_i64()
+                        .ok_or_else(|| anyhow::anyhow!("integer selected ID required"))?
+                        as i32,
+                );
+            }
+        }
+        top = window_tokens + selected;
+    }
     let attended = attention::run(
-        &json!({"heads":1,"slots":slots,"top":slots,"q":q,"kv":combined,"sink":sink,"indices":indices,"softmax_scale":(128f32).sqrt().recip()}),
+        &json!({"heads":1,"slots":slots,"top":top,"q":q,"kv":combined,"sink":sink,"indices":indices,"softmax_scale":(128f32).sqrt().recip()}),
         rows,
         128,
     )?;
@@ -168,6 +225,6 @@ pub fn run(v: &Value, rows: usize, n: usize) -> Result<Value> {
     let y = op(1, &y, &woa, &[], &[], &[], rows, 128, 128)?;
     let output = fp8(&y, &a["wob"], rows)?;
     Ok(
-        json!({"output":output,"cache":cache,"reduced_attention_layer":true,"compression":compressed,"compressed_cache":compressed_cache,"compression_state":compression_state,"full_model":false}),
+        json!({"output":output,"cache":cache,"reduced_attention_layer":true,"compression":compressed,"compressed_cache":compressed_cache,"compression_state":compression_state,"indexer_state":indexer_state,"indexer_cache":indexer_cache,"selection":selection,"full_model":false}),
     )
 }

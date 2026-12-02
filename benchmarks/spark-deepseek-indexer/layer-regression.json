@@ -1,0 +1,26 @@
+{
+  "status": "pass",
+  "cases": 15,
+  "compared_values": 3003520,
+  "nonidentical_values": 0,
+  "invalid_inputs": 4,
+  "ratio": 128,
+  "rows": [
+    1,
+    4,
+    8
+  ],
+  "positions": [
+    0,
+    126,
+    127,
+    128,
+    255
+  ],
+  "window": 128,
+  "comparison": "exact complete BF16 layer outputs, chronological window/cache and FP32 compression state",
+  "reference_sha256": "c96b518078665724d377692c53d6d431a4b5d542452b35e317bfa056c5401daa",
+  "prepared_sha256": "cf389f370f62516adc39868f7d2812d77e5b6bb041340aa50a786b1ecf8302ac",
+  "binary_sha256": "55c3e2ec599395658445fac45e51a490abf901cc771cc0d24e0a2bbbb5a631d3",
+  "full_model": false
+}

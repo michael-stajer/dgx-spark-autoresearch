@@ -21,7 +21,13 @@ fn small_json(path: &Path) -> Result<Value> {
     );
     Ok(serde_json::from_slice(&bytes)?)
 }
-fn tensor(root: &Path, map: &Value, key: &str, dtype: &str, shape: &[usize]) -> Result<Vec<f32>> {
+fn raw_tensor(
+    root: &Path,
+    map: &Value,
+    key: &str,
+    dtype: &str,
+    shape: &[usize],
+) -> Result<Vec<u8>> {
     let relative = map[key]
         .as_str()
         .context("tensor absent from checkpoint index")?;
@@ -65,6 +71,7 @@ fn tensor(root: &Path, map: &Value, key: &str, dtype: &str, shape: &[usize]) -> 
     let bytes_per = match dtype {
         "BF16" => 2,
         "F32" => 4,
+        "F8_E4M3" | "F8_E8M0" => 1,
         _ => bail!("unsupported tensor dtype"),
     };
     let expected = count
@@ -87,6 +94,15 @@ fn tensor(root: &Path, map: &Value, key: &str, dtype: &str, shape: &[usize]) -> 
     ))?;
     let mut bytes = vec![0u8; expected];
     file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+fn tensor(root: &Path, map: &Value, key: &str, dtype: &str, shape: &[usize]) -> Result<Vec<f32>> {
+    ensure!(
+        ["BF16", "F32"].contains(&dtype),
+        "floating decoder requires BF16 or F32"
+    );
+    let bytes = raw_tensor(root, map, key, dtype, shape)?;
+    let bytes_per = if dtype == "BF16" { 2 } else { 4 };
     let values: Vec<f32> = bytes
         .chunks_exact(bytes_per)
         .map(|chunk| {
@@ -135,6 +151,57 @@ pub fn compressor(root: &Path, layer: usize) -> Result<Value> {
         "norm":tensor(&root,map,&format!("{prefix}.norm.weight"),"BF16",&[512])?,
         "wkv":tensor(&root,map,&format!("{prefix}.wkv.weight"),"BF16",&[width,4096])?,
         "wgate":tensor(&root,map,&format!("{prefix}.wgate.weight"),"BF16",&[width,4096])?}))
+}
+
+pub fn indexer(root: &Path, layer: usize) -> Result<Value> {
+    ensure!(layer < 43, "backbone layer required");
+    let root = root.canonicalize()?;
+    let config = small_json(&root.join("config.json"))?;
+    for (key, value) in [
+        ("model_type", json!("deepseek_v4")),
+        ("hidden_size", json!(4096)),
+        ("q_lora_rank", json!(1024)),
+        ("index_n_heads", json!(64)),
+        ("index_head_dim", json!(128)),
+        ("qk_rope_head_dim", json!(64)),
+    ] {
+        ensure!(
+            config[key] == value,
+            "checkpoint indexer architecture mismatch: {key}"
+        );
+    }
+    ensure!(
+        config["compress_ratios"][layer] == 4,
+        "indexer requires ratio4 layer"
+    );
+    let index = small_json(&root.join("model.safetensors.index.json"))?;
+    let map = &index["weight_map"];
+    let prefix = format!("layers.{layer}.attn.indexer");
+    let codes = raw_tensor(
+        &root,
+        map,
+        &format!("{prefix}.wq_b.weight"),
+        "F8_E4M3",
+        &[8192, 1024],
+    )?;
+    let scales = raw_tensor(
+        &root,
+        map,
+        &format!("{prefix}.wq_b.scale"),
+        "F8_E8M0",
+        &[64, 8],
+    )?;
+    ensure!(
+        codes.iter().all(|b| b & 127 != 127),
+        "nonfinite indexer FP8 checkpoint code"
+    );
+    ensure!(
+        scales.iter().all(|b| (95..=159).contains(b)),
+        "indexer checkpoint scale outside fixture bounds"
+    );
+    Ok(json!({"n":4096,"heads":64,"rank":1024,
+        "wqb":{"weight":codes,"scale":scales},
+        "weights_proj":tensor(&root,map,&format!("{prefix}.weights_proj.weight"),"BF16",&[64,4096])?}))
 }
 
 #[cfg(test)]
@@ -265,6 +332,54 @@ mod tests {
         );
         std::os::unix::fs::symlink(other.0.join("test.safetensors"), t.0.join("escape")).unwrap();
         assert!(tensor(&t.0, &json!({"test":"escape"}), "test", "BF16", &[2]).is_err());
+    }
+    #[test]
+    fn reads_raw_fp8_codes_without_numeric_reinterpretation() {
+        let t = Temp::new();
+        for dtype in ["F8_E4M3", "F8_E8M0"] {
+            t.write(
+                json!({"dtype":dtype,"shape":[4],"data_offsets":[0,4]}),
+                &[0, 117, 119, 254],
+            );
+            assert_eq!(
+                raw_tensor(
+                    &t.0,
+                    &json!({"test":"test.safetensors"}),
+                    "test",
+                    dtype,
+                    &[4]
+                )
+                .unwrap(),
+                vec![0, 117, 119, 254]
+            );
+            assert!(
+                tensor(
+                    &t.0,
+                    &json!({"test":"test.safetensors"}),
+                    "test",
+                    dtype,
+                    &[4]
+                )
+                .is_err()
+            );
+            assert!(
+                raw_tensor(
+                    &t.0,
+                    &json!({"test":"test.safetensors"}),
+                    "test",
+                    dtype,
+                    &[3]
+                )
+                .is_err()
+            );
+        }
+    }
+    #[test]
+    fn rejects_wrong_indexer_architecture_before_weights() {
+        let t = Temp::new();
+        std::fs::write(t.0.join("config.json"), b"{}").unwrap();
+        assert!(indexer(&t.0, 2).is_err());
+        assert!(indexer(&t.0, 43).is_err());
     }
     #[test]
     fn rejects_wrong_architecture_before_weights() {
