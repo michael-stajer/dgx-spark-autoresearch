@@ -1,0 +1,15 @@
+{
+  "aborted_cycles": [
+    {
+      "reason": "production inference became active",
+      "action": "guard killed candidate; split regression into shorter supervised cycles after idle check"
+    }
+  ],
+  "harness_errors_corrected": [
+    "receipt loop variable shadowed the prepared file path",
+    "unit build needed an explicit working directory",
+    "regression runner referenced an inherited fixture at the wrong path"
+  ],
+  "optimization_candidates": 0,
+  "throughput_claim": false
+}

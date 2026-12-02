@@ -78,9 +78,26 @@ fn bytes(v: &Value, n: usize) -> Result<Vec<u8>> {
         .collect()
 }
 fn run(v: Value) -> Result<Value> {
-    let mode = size(&v, "mode", 0, 15)?;
+    let mode = size(&v, "mode", 0, 16)?;
     let rows = size(&v, "rows", 1, 8)?;
     let n = size(&v, "n", 1, 4096)?;
+    let mem = std::fs::read_to_string("/proc/meminfo")?;
+    let kib: usize = mem
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))
+        .unwrap_or("")
+        .split_whitespace()
+        .next()
+        .unwrap_or("0")
+        .parse()?;
+    ensure!(kib >= 16 * 1024 * 1024, "need16GiB available RAM");
+    ensure!(
+        std::env::var_os("CUDA_DEVICE_MODALITY").is_none(),
+        "unset CUDA_DEVICE_MODALITY"
+    );
+    if mode == 16 {
+        return indexer::learned(&v, rows, n);
+    }
     if mode == 14 || mode == 15 {
         return indexer::run(&v, rows, n, mode == 15);
     }
@@ -125,20 +142,6 @@ fn run(v: Value) -> Result<Value> {
             "fixture scales outside2^-32..2^32"
         );
     }
-    let mem = std::fs::read_to_string("/proc/meminfo")?;
-    let kib: usize = mem
-        .lines()
-        .find_map(|l| l.strip_prefix("MemAvailable:"))
-        .unwrap_or("")
-        .split_whitespace()
-        .next()
-        .unwrap_or("0")
-        .parse()?;
-    ensure!(kib >= 16 * 1024 * 1024, "need16GiB available RAM");
-    ensure!(
-        std::env::var_os("CUDA_DEVICE_MODALITY").is_none(),
-        "unset CUDA_DEVICE_MODALITY"
-    );
     if mode == 4 {
         return moe::run(&v, rows, n);
     }
@@ -256,19 +259,36 @@ fn run(v: Value) -> Result<Value> {
 }
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let checkpoint = if args.len() == 4 && args[1] == "--compressor-checkpoint" {
-        Some(checkpoint::compressor(
-            std::path::Path::new(&args[2]),
-            args[3].parse()?,
-        )?)
+    let (checkpoint, checkpoint_mode) = if args.len() == 4 && args[1] == "--compressor-checkpoint" {
+        (
+            Some(checkpoint::compressor(
+                std::path::Path::new(&args[2]),
+                args[3].parse()?,
+            )?),
+            13,
+        )
+    } else if args.len() == 4 && args[1] == "--indexer-checkpoint" {
+        (
+            Some(checkpoint::indexer(
+                std::path::Path::new(&args[2]),
+                args[3].parse()?,
+            )?),
+            16,
+        )
     } else {
-        ensure!(args.len() == 1, "use --compressor-checkpoint ROOT LAYER");
-        None
+        ensure!(
+            args.len() == 1,
+            "use --compressor-checkpoint or --indexer-checkpoint ROOT LAYER"
+        );
+        (None, 0)
     };
     for line in io::stdin().lock().lines() {
         let mut v: Value = serde_json::from_str(&line?)?;
         if let Some(weights) = &checkpoint {
-            ensure!(v["mode"] == 13, "checkpoint compressor requires mode13");
+            ensure!(
+                v["mode"] == checkpoint_mode,
+                "request mode does not match checkpoint fixture"
+            );
             let object = v
                 .as_object_mut()
                 .ok_or_else(|| anyhow::anyhow!("request object required"))?;

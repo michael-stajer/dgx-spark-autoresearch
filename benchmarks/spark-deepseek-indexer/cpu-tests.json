@@ -1,0 +1,8 @@
+{
+  "status": "pass",
+  "tests": 9,
+  "command": "cargo test --release --locked",
+  "format_command": "cargo fmt --check",
+  "format_status": "pass",
+  "scope": "bounded BF16/F32/FP8 checkpoint reader and architecture rejection; no CUDA calls"
+}

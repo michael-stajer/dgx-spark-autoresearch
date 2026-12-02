@@ -367,6 +367,9 @@ __global__ void index_rotate_quant(const float* x,float* y,int n){
   }
  }
 }
+__global__ void index_scale_weights(const float* x,const float* scale,float* y,int count){
+ int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<count)y[i]=bf(bf(x[i])*scale[0]);
+}
 extern "C" int layer_op_fixture(int mode,const float* input,const float* weights,const uint8_t* bytes,const uint8_t* scales,
  const float* auxiliary,float* output,int rows,int n,int k){
  int devices=0;cudaDeviceProp prop{};
@@ -388,6 +391,7 @@ extern "C" int layer_op_fixture(int mode,const float* input,const float* weights
   CHECK(cudaMalloc(&daux,64*sizeof(float)));CHECK(cudaMemcpy(daux,auxiliary,64*sizeof(float),cudaMemcpyHostToDevice));scalar_rope<<<rows,n>>>(dx,daux,dy,n,k);
  }else if(mode==5){scalar_kv_qat<<<rows,1>>>(dx,dy,n);}
  else if(mode==7 && n==128){index_rotate_quant<<<rows,1>>>(dx,dy,n);}
+ else if(mode==8){CHECK(cudaMalloc(&daux,sizeof(float)));CHECK(cudaMemcpy(daux,auxiliary,sizeof(float),cudaMemcpyHostToDevice));index_scale_weights<<<(rows*n+127)/128,128>>>(dx,daux,dy,rows*n);}
  else {err=cudaErrorInvalidValue;goto cleanup;}
  CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(output,dy,rows*n*sizeof(float),cudaMemcpyDeviceToHost));
 cleanup:

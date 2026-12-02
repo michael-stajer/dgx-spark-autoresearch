@@ -1,0 +1,18 @@
+{
+  "status": "pass",
+  "cases": 38,
+  "compared_values": 233536,
+  "nonidentical_values": 0,
+  "invalid_inputs": 12,
+  "reference_sha256": "61dd41b6a628053f282d569a2a338e82c1ff9b478094d40bdcd735d49c246a72",
+  "prepared_sha256": "501e8cb74db5f9cff4fe63978ed4f3b38d894a1afea042526eb6f6b648dfb1cf",
+  "binary_sha256": "55c3e2ec599395658445fac45e51a490abf901cc771cc0d24e0a2bbbb5a631d3",
+  "comparison": "exact against independent direct Walsh matrix and scalar BF16 scoring reference",
+  "heads_through": 64,
+  "dim": 128,
+  "learned_projections": false,
+  "indexer_rope": false,
+  "distributed_indexer": false,
+  "full_model": false,
+  "tie_policy": "ascending ID; installed framework tie parity is unqualified"
+}

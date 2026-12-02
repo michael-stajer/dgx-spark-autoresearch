@@ -163,7 +163,7 @@ Mode10 optionally composes a learned ratio128 compressor with the reduced comple
 It tests rows1/4/8, window rollover, and compression boundaries at positions127 and255.
 Its returned sliding cache uses chronological order, rather than the production reference's circular physical layout.
 The sparse index order preserves chronological attention. Cache conversion is required before mixing these representations.
-The assembled layer still has one128-wide head and stepwise input. Ratio4 assembly requires a complete learned indexer and is rejected.
+The assembled layer has one128-wide attention head and stepwise input. The extension below also supports reduced ratio4 assembly.
 The one-block generator remains uncompressed; these new attention fixtures do not establish full-model generation or serving.
 
 The bounded Rust safetensors reader loads four tensors for a real compressor, preserving BF16/F32 values.
@@ -187,4 +187,48 @@ python3 real_compressor_reference.py --evaluate target/release/spark-deepseek-ex
 Run evaluation through the same external production guards and300-second wrapper described above.
 Freeze all imported reference files as well as prepared arrays. Publish only summary receipts.
 Current scalar kernels, allocations and host state transfers establish correctness, not an efficient production engine.
-Multi-head/grouped production attention, complete ratio4 indexer integration, YaRN/full-context parity, full checkpoint loading and DSpark remain open.
+Production-sized multi-head/grouped attention, circular cache conversion, YaRN/full-context parity, full checkpoint loading and DSpark remain open.
+
+## Learned indexer and ratio4 composition
+
+Mode16 runs the learned indexer. It takes normalized queries (`qr`), input states,
+FP8 query weights with E8M0 block scales, BF16 head weights and supplied RoPE frequencies.
+It returns projected queries, rotated/FP4 queries, projected/scaled weights, scores and IDs.
+The fixture supports1..64 heads, query ranks128..1024 and input widths128..4096, in multiples of128.
+An empty compressed cache returns an empty selection.
+
+Mode10 now supports ratio4 attention with a separate rotated indexer compressor.
+It updates both compression states and chronological caches before selecting compressed entries.
+The independent reference tests window rollover, compression boundaries and nine consecutive token steps.
+Attention remains reduced: width128, one128-wide attention head, supplied frequencies and synthetic weights.
+The indexer can have several heads. This fixture does not enable compressed generation in the tiny generator.
+
+Use `--indexer-checkpoint ROOT LAYER` with mode16 to load only the three learned indexer tensors.
+The bounded reader validates architecture, shape, dtype, paths, byte counts and finite code bounds.
+It reads FP8 weight/scale bytes directly without converting them into integer weights.
+The real layer2 test uses all64 indexer heads, rank1024 and input width4096.
+Inputs and prior keys remain synthetic; this does not establish language quality or full checkpoint compatibility.
+
+Run independent CPU preparation before acquiring guarded GPU trial time:
+
+```sh
+python3 learned_indexer_reference.py --prepare learned-prepared.json
+python3 ratio4_reference.py --prepare ratio4-prepared.json
+python3 real_indexer_reference.py --prepare CHECKPOINT real-prepared.json
+python3 learned_indexer_reference.py --evaluate BINARY learned-result.json learned-prepared.json
+python3 ratio4_reference.py --evaluate BINARY ratio4-result.json ratio4-prepared.json
+python3 real_indexer_reference.py --evaluate BINARY CHECKPOINT real-prepared.json real-result.json
+```
+
+### Framework tie behavior remains a qualification gap
+
+The installed PyTorch2.11.0+cu130 CUDA build matches all368 tested BF16 scoring values.
+It matches all36 tested rows without score ties.
+Eight zero-query/zero-weight rows select different equal-score IDs from the fixture's ascending-ID tie policy.
+Selected score multisets match, but different cache IDs can change attention outputs.
+The diagnostic uses prepared quantized queries. It does not qualify installed FP8 projection or Hadamard kernels.
+Reconcile tied-ID behavior or quantify its full-model effect before production qualification.
+Do not describe the fixture as an exact replacement for the installed indexer.
+
+Distributed indexer work must preserve the global head-count scale and reduce scores before top-k.
+The local fixture does not qualify distributed indexer execution or reduction rounding.

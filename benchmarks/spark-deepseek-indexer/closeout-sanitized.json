@@ -1,0 +1,40 @@
+{
+  "status": "pass",
+  "new_cases": 50,
+  "new_compared_values": 2306931,
+  "regression_cases": 214,
+  "regression_compared_values": 3463819,
+  "binary_sha256": "55c3e2ec599395658445fac45e51a490abf901cc771cc0d24e0a2bbbb5a631d3",
+  "cpu_loader_tests": 9,
+  "guard_phases": 7,
+  "head_samples": 149,
+  "peer_samples": 26,
+  "min_available_kib": 20997280,
+  "min_peer_available_kib": 25078460,
+  "max_health_seconds": 0.0022591818124055862,
+  "production_api_checks": [
+    "health",
+    "models",
+    "chat",
+    "stream",
+    "tool_call",
+    "tool_result_continuation",
+    "responses",
+    "background_response_polling",
+    "queue"
+  ],
+  "session_production_unchanged": true,
+  "controller_manifest": "pass",
+  "experimental_ports_closed": [
+    18080,
+    18082
+  ],
+  "peer_worker_inactive": true,
+  "framework_container_removed": true,
+  "framework_score_values": 368,
+  "framework_tied_rows_with_different_ids": 8,
+  "framework_tie_identity_qualified": false,
+  "two_host_generation_rerun": false,
+  "full_model": false,
+  "throughput_claim": false
+}

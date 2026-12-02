@@ -1,0 +1,24 @@
+{
+  "status": "pass",
+  "cases": 1,
+  "compared_values": 24715,
+  "nonidentical_values": 0,
+  "layer": 2,
+  "heads": 64,
+  "head_dim": 128,
+  "input_dim": 4096,
+  "query_rank": 1024,
+  "rows": 1,
+  "learned_checkpoint_projection": true,
+  "inputs": "synthetic input, normalized query and prior keys; actual FP8 query weights/scales and BF16 head weights",
+  "tensor_sha256": {
+    "weight": "26f3610fdf31d95138e7965b888ae18524ddbabc55381dcea8d403a3660ef7da",
+    "scale": "be3772745236c3ebc5896ebf686e73b127914e334e60f0de1200328b89a46d84",
+    "weights_proj": "90f584c715c927778c6e7665e95f9c36479158764af34860822ddcf6b5975418"
+  },
+  "reference_sha256": "8e44f2060d95ccbc1d4ca26ca1de0ed2112821323188e8633b96047c252c807e",
+  "prepared_sha256": "a0b798030fca8e8930285bb75ca6a8c25ce84820f134f2b55596807b2c90998b",
+  "binary_sha256": "55c3e2ec599395658445fac45e51a490abf901cc771cc0d24e0a2bbbb5a631d3",
+  "full_model": false,
+  "throughput_claim": false
+}

@@ -1,0 +1,30 @@
+{
+  "status": "pass",
+  "cases": 6,
+  "output_values": 9425,
+  "nonidentical_values": 0,
+  "invalid_inputs": 9,
+  "worker_faults_rejected": 0,
+  "reference_sha256": "f3562c11759e6d7d5a03648cd81a6366b49309322ecf96e50cb59b40c82e9f2b",
+  "prepared_sha256": "cad988aba20c5e68a413a6bbbc9a0cc7e4e6d7402c7c655f4ccef7932b1500cb",
+  "binary_sha256": "55c3e2ec599395658445fac45e51a490abf901cc771cc0d24e0a2bbbb5a631d3",
+  "tokens_comparison": "exact greedy sequences plus all FP32 logits and BF16 caches",
+  "batch_rows": [
+    1,
+    4,
+    8
+  ],
+  "steps": [
+    1,
+    4
+  ],
+  "layers": 1,
+  "hidden_size": 128,
+  "vocab_size": 16,
+  "synthetic_weights": true,
+  "two_host_expert_parallel": false,
+  "transport": "local CUDA",
+  "http_serving": false,
+  "full_production_model": false,
+  "performance_claim": false
+}
