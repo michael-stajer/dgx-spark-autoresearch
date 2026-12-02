@@ -346,6 +346,27 @@ __global__ void scalar_kv_qat(const float* x,float* y,int n){
  }
  for(int j=n-64;j<n;j++)y[r*n+j]=bf(x[r*n+j]);
 }
+// Correctness baseline: FP32 Walsh-Hadamard butterfly, then BF16 and block32 FP4 QAT.
+__global__ void index_rotate_quant(const float* x,float* y,int n){
+ int r=blockIdx.x;if(threadIdx.x)return;float values[128];
+ for(int j=0;j<128;j++)values[j]=bf(x[r*n+j]);
+ for(int step=1;step<128;step*=2)for(int base=0;base<128;base+=step*2)for(int j=0;j<step;j++){
+  float a=values[base+j],b=values[base+j+step];values[base+j]=a+b;values[base+j+step]=a-b;
+ }
+ float factor=1.f/sqrtf(128.f);
+ for(int j=0;j<128;j++)values[j]=bf(values[j]*factor);
+ const float levels[8]={0,.5f,1,1.5f,2,3,4,6};
+ for(int base=0;base<128;base+=32){
+  float maximum=6.f*ldexpf(1.f,-126);
+  for(int j=0;j<32;j++)maximum=fmaxf(maximum,fabsf(values[base+j]));
+  float raw=maximum*(1.f/6.f);int e;float fraction=frexpf(raw,&e);float scale=ldexpf(1.f,fraction==.5f?e-1:e);
+  for(int j=0;j<32;j++){
+   float a=fminf(fabsf(values[base+j]/scale),6.f);int best=0;float distance=fabsf(a);
+   for(int k=1;k<8;k++){float delta=fabsf(a-levels[k]);if(delta<distance || (delta==distance && !(k&1))){best=k;distance=delta;}}
+   y[r*n+base+j]=bf(copysignf(levels[best]*scale,values[base+j]));
+  }
+ }
+}
 extern "C" int layer_op_fixture(int mode,const float* input,const float* weights,const uint8_t* bytes,const uint8_t* scales,
  const float* auxiliary,float* output,int rows,int n,int k){
  int devices=0;cudaDeviceProp prop{};
@@ -366,8 +387,81 @@ extern "C" int layer_op_fixture(int mode,const float* input,const float* weights
  }else if(mode==4){
   CHECK(cudaMalloc(&daux,64*sizeof(float)));CHECK(cudaMemcpy(daux,auxiliary,64*sizeof(float),cudaMemcpyHostToDevice));scalar_rope<<<rows,n>>>(dx,daux,dy,n,k);
  }else if(mode==5){scalar_kv_qat<<<rows,1>>>(dx,dy,n);}
+ else if(mode==7 && n==128){index_rotate_quant<<<rows,1>>>(dx,dy,n);}
  else {err=cudaErrorInvalidValue;goto cleanup;}
  CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(output,dy,rows*n*sizeof(float),cudaMemcpyDeviceToHost));
 cleanup:
  cudaFree(dx);cudaFree(dw);cudaFree(daux);cudaFree(dy);cudaFree(da);cudaFree(dsa);cudaFree(db);cudaFree(dsb);return int(err);
+}
+
+// Learned pooling is FP32 per feature across time, before the BF16 RMSNorm input.
+__global__ void compressor_pool(const float* kv,const float* scores,float* output,
+ int dim,int ratio,int previous,int rows){
+ int idx=blockIdx.x*blockDim.x+threadIdx.x;
+ int r=idx/dim,j=idx%dim;if(r>=rows)return;
+ int overlap=ratio==4,width=(overlap?2:1)*dim,slots=(overlap?2:1)*ratio;
+ float maximum=-INFINITY;
+ int count=ratio+((overlap && previous)?ratio:0);
+ for(int t=0;t<count;t++){
+  int old=overlap && previous && t<ratio;
+  int slot=overlap?(old?t:ratio+(t%ratio)):t;
+  int feature=overlap && !old?dim+j:j;
+  maximum=fmaxf(maximum,scores[(r*slots+slot)*width+feature]);
+ }
+ float denominator=0;
+ for(int t=0;t<count;t++){
+  int old=overlap && previous && t<ratio;
+  int slot=overlap?(old?t:ratio+(t%ratio)):t;
+  int feature=overlap && !old?dim+j:j;
+  denominator+=hc_exp(scores[(r*slots+slot)*width+feature]-maximum);
+ }
+ float sum=0;
+ for(int t=0;t<count;t++){
+  int old=overlap && previous && t<ratio;
+  int slot=overlap?(old?t:ratio+(t%ratio)):t;
+  int feature=overlap && !old?dim+j:j;
+  int index=(r*slots+slot)*width+feature;
+  float probability=hc_exp(scores[index]-maximum)/denominator;
+  sum+=kv[index]*probability;
+ }
+ output[r*dim+j]=sum;
+}
+extern "C" int compressor_pool_fixture(const float* kv,const float* scores,float* out,
+ int rows,int dim,int ratio,int previous){
+ int devices=0;cudaDeviceProp prop{};
+ if(cudaGetDeviceCount(&devices)!=cudaSuccess || devices!=1)return -1;
+ if(cudaGetDeviceProperties(&prop,0)!=cudaSuccess || prop.major!=12 || prop.minor!=1)return -2;
+ float *dk=nullptr,*ds=nullptr,*dy=nullptr;cudaError_t err=cudaSuccess;
+ const size_t count=rows*ratio*dim*(ratio==4?4:1);
+ CHECK(cudaMalloc(&dk,count*sizeof(float)));CHECK(cudaMalloc(&ds,count*sizeof(float)));
+ CHECK(cudaMalloc(&dy,rows*dim*sizeof(float)));
+ CHECK(cudaMemcpy(dk,kv,count*sizeof(float),cudaMemcpyHostToDevice));
+ CHECK(cudaMemcpy(ds,scores,count*sizeof(float),cudaMemcpyHostToDevice));
+ compressor_pool<<<(rows*dim+127)/128,128>>>(dk,ds,dy,dim,ratio,previous,rows);
+ CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());
+ CHECK(cudaMemcpy(out,dy,rows*dim*sizeof(float),cudaMemcpyDeviceToHost));
+cleanup:
+ cudaFree(dk);cudaFree(ds);cudaFree(dy);return int(err);
+}
+
+// Inputs are BF16 QAT queries/keys and already-scaled BF16 learned head weights.
+__global__ void index_scores(const float* q,const float* kv,const float* weights,float* out,int rows,int heads,int slots){
+ int index=blockIdx.x*blockDim.x+threadIdx.x;if(index>=rows*slots)return;int r=index/slots,t=index%slots;float total=0;
+ for(int h=0;h<heads;h++){
+  float score=0;for(int j=0;j<128;j++)score+=bf(q[(r*heads+h)*128+j])*bf(kv[(r*slots+t)*128+j]);
+  float positive=fmaxf(bf(score),0.f);total+=bf(positive*bf(weights[r*heads+h]));
+ }
+ out[index]=bf(total);
+}
+extern "C" int index_scores_fixture(const float* q,const float* kv,const float* weights,float* out,int rows,int heads,int slots){
+ int devices=0;cudaDeviceProp prop{};
+ if(cudaGetDeviceCount(&devices)!=cudaSuccess || devices!=1)return -1;
+ if(cudaGetDeviceProperties(&prop,0)!=cudaSuccess || prop.major!=12 || prop.minor!=1)return -2;
+ float *dq=nullptr,*dk=nullptr,*dw=nullptr,*dy=nullptr;cudaError_t err=cudaSuccess;
+ CHECK(cudaMalloc(&dq,rows*heads*128*sizeof(float)));CHECK(cudaMalloc(&dk,rows*slots*128*sizeof(float)));
+ CHECK(cudaMalloc(&dw,rows*heads*sizeof(float)));CHECK(cudaMalloc(&dy,rows*slots*sizeof(float)));
+ CHECK(cudaMemcpy(dq,q,rows*heads*128*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dk,kv,rows*slots*128*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dw,weights,rows*heads*sizeof(float),cudaMemcpyHostToDevice));
+ index_scores<<<(rows*slots+127)/128,128>>>(dq,dk,dw,dy,rows,heads,slots);
+ CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(out,dy,rows*slots*sizeof(float),cudaMemcpyDeviceToHost));
+cleanup:cudaFree(dq);cudaFree(dk);cudaFree(dw);cudaFree(dy);return int(err);
 }

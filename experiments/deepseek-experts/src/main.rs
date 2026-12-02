@@ -1,5 +1,8 @@
 mod attention;
+mod checkpoint;
+mod compressor;
 mod hc;
+mod indexer;
 mod layer;
 mod moe;
 mod tiny;
@@ -75,9 +78,15 @@ fn bytes(v: &Value, n: usize) -> Result<Vec<u8>> {
         .collect()
 }
 fn run(v: Value) -> Result<Value> {
-    let mode = size(&v, "mode", 0, 11)?;
+    let mode = size(&v, "mode", 0, 15)?;
     let rows = size(&v, "rows", 1, 8)?;
     let n = size(&v, "n", 1, 4096)?;
+    if mode == 14 || mode == 15 {
+        return indexer::run(&v, rows, n, mode == 15);
+    }
+    if mode == 12 || mode == 13 {
+        return compressor::run(&v, rows, n, mode == 13);
+    }
     let mut g = Vec::new();
     let mut u = Vec::new();
     let mut weights = Vec::new();
@@ -246,8 +255,27 @@ fn run(v: Value) -> Result<Value> {
     Ok(json!({"output":out,"mode":mode,"rows":rows,"full_model":false}))
 }
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let checkpoint = if args.len() == 4 && args[1] == "--compressor-checkpoint" {
+        Some(checkpoint::compressor(
+            std::path::Path::new(&args[2]),
+            args[3].parse()?,
+        )?)
+    } else {
+        ensure!(args.len() == 1, "use --compressor-checkpoint ROOT LAYER");
+        None
+    };
     for line in io::stdin().lock().lines() {
-        let v = serde_json::from_str(&line?)?;
+        let mut v: Value = serde_json::from_str(&line?)?;
+        if let Some(weights) = &checkpoint {
+            ensure!(v["mode"] == 13, "checkpoint compressor requires mode13");
+            let object = v
+                .as_object_mut()
+                .ok_or_else(|| anyhow::anyhow!("request object required"))?;
+            for (key, value) in weights.as_object().unwrap() {
+                object.insert(key.clone(), value.clone());
+            }
+        }
         println!("{}", run(v)?);
     }
     Ok(())

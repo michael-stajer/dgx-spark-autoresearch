@@ -1,5 +1,5 @@
 //! Fixed-size reduced uncompressed V4 attention layer for independent qualification.
-use crate::{attention, bytes, floats, size};
+use crate::{attention, bytes, compressor, floats, size};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 unsafe extern "C" {
@@ -65,13 +65,19 @@ fn norm(x: &[f32], v: &Value, rows: usize) -> Result<Vec<f32>> {
 }
 pub fn run(v: &Value, rows: usize, n: usize) -> Result<Value> {
     ensure!(n == 128, "reduced attention layer width128 only");
-    let position = size(v, "position", 0, 15)?;
+    let compressed = v.get("compressor").is_some();
+    let position = size(v, "position", 0, if compressed { 255 } else { 15 })?;
+    let past_tokens = if compressed {
+        position.min(128)
+    } else {
+        position
+    };
     let x = floats(&v["input"], rows * n)?;
     ensure!(
         x.iter().all(|x| x.abs() <= 10.),
         "layer input magnitude too large"
     );
-    let past = floats(&v["cache"], rows * position * n)?;
+    let past = floats(&v["cache"], rows * past_tokens * n)?;
     ensure!(
         past.iter().all(|x| x.abs() <= 100.),
         "cache magnitude too large"
@@ -91,15 +97,64 @@ pub fn run(v: &Value, rows: usize, n: usize) -> Result<Value> {
     let kv = norm(&kv, &a["kvnorm"], rows)?;
     let kv = op(4, &kv, &[], &[], &[], &frequencies, rows, 128, 0)?;
     let kv = op(5, &kv, &[], &[], &[], &[], rows, 128, 0)?;
-    let mut cache = Vec::with_capacity(rows * (position + 1) * 128);
+    let window_tokens = if compressed {
+        (position + 1).min(128)
+    } else {
+        position + 1
+    };
+    let mut cache = Vec::with_capacity(rows * window_tokens * 128);
     for r in 0..rows {
-        cache.extend_from_slice(&past[r * position * 128..(r + 1) * position * 128]);
+        let skip = usize::from(compressed && past_tokens == 128);
+        cache.extend_from_slice(&past[(r * past_tokens + skip) * 128..(r + 1) * past_tokens * 128]);
         cache.extend_from_slice(&kv[r * 128..(r + 1) * 128]);
     }
+    let mut compression_state = json!(null);
+    let mut compressed_cache = Vec::new();
+    let mut groups = 0;
+    if compressed {
+        let mut request = v["compressor"].clone();
+        ensure!(
+            request["rotate"] == false,
+            "attention KV cannot use indexer rotation"
+        );
+        ensure!(
+            request["ratio"] == 128,
+            "ratio4 attention needs a qualified indexer"
+        );
+        request["input_dim"] = json!(128);
+        request["position"] = json!(position);
+        request["seq"] = json!(1);
+        request["input"] = json!(x);
+        compression_state = compressor::run(&request, rows, 128, true)?;
+        let old_groups = position / 128;
+        groups = (position + 1) / 128;
+        let previous = floats(&v["compressed_cache"], rows * old_groups * 128)?;
+        ensure!(
+            previous.iter().all(|x| x.abs() <= 100.),
+            "compressed cache magnitude too large"
+        );
+        let new = floats(
+            &compression_state["cache"],
+            rows * (groups - old_groups) * 128,
+        )?;
+        for r in 0..rows {
+            compressed_cache
+                .extend_from_slice(&previous[r * old_groups * 128..(r + 1) * old_groups * 128]);
+            compressed_cache.extend_from_slice(
+                &new[r * (groups - old_groups) * 128..(r + 1) * (groups - old_groups) * 128],
+            );
+        }
+    }
+    let slots = window_tokens + groups;
+    let mut combined = Vec::with_capacity(rows * slots * 128);
+    for r in 0..rows {
+        combined.extend_from_slice(&cache[r * window_tokens * 128..(r + 1) * window_tokens * 128]);
+        combined.extend_from_slice(&compressed_cache[r * groups * 128..(r + 1) * groups * 128]);
+    }
     let sink = floats(&a["sink"], 1)?;
-    let indices: Vec<usize> = (0..rows).flat_map(|_| 0..position + 1).collect();
+    let indices: Vec<usize> = (0..rows).flat_map(|_| 0..slots).collect();
     let attended = attention::run(
-        &json!({"heads":1,"slots":position+1,"top":position+1,"q":q,"kv":cache,"sink":sink,"indices":indices,"softmax_scale":(128f32).sqrt().recip()}),
+        &json!({"heads":1,"slots":slots,"top":slots,"q":q,"kv":combined,"sink":sink,"indices":indices,"softmax_scale":(128f32).sqrt().recip()}),
         rows,
         128,
     )?;
@@ -113,6 +168,6 @@ pub fn run(v: &Value, rows: usize, n: usize) -> Result<Value> {
     let y = op(1, &y, &woa, &[], &[], &[], rows, 128, 128)?;
     let output = fp8(&y, &a["wob"], rows)?;
     Ok(
-        json!({"output":output,"cache":cache,"reduced_uncompressed_attention_layer":true,"compression":false,"full_model":false}),
+        json!({"output":output,"cache":cache,"reduced_attention_layer":true,"compression":compressed,"compressed_cache":compressed_cache,"compression_state":compression_state,"full_model":false}),
     )
 }
