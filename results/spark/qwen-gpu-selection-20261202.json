@@ -1,0 +1,344 @@
+{
+  "experiment": "Exact GPU greedy selection on GB10",
+  "node_count": 1,
+  "checkpoint": "Qwen/Qwen3-0.6B",
+  "checkpoint_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "precision": "FP16 weights/activations/KV; FP32 accumulation/logits",
+  "max_output_tokens": 128,
+  "evaluation": "Frozen independent ABBA evaluator; 30-second mixed-length holdout per matrix",
+  "identity": {
+    "base_revision": "f78d56f697fac7247a1fb7dfbf2e4eee2bee4240",
+    "changed": [
+      "crates/spark-qwen/csrc/qwen.cu",
+      "crates/spark-qwen/src/cuda.rs",
+      "crates/spark-qwen/src/engine.rs"
+    ],
+    "source_sha256": {
+      "crates/spark-qwen/csrc/qwen.cu": "9922f6655ad3f6275a30548ce0dbd84e4165504928bf114dc22b10ec07d39fa6",
+      "crates/spark-qwen/src/cuda.rs": "68940fda5e99a93f94b67401e782dc25906acdc27dc3023f0939b8fde0b1940d",
+      "crates/spark-qwen/src/engine.rs": "5519b9ba05a363edadfd44028c9c8b5ec8c3c460a14381996a050002ff42fb07"
+    },
+    "candidate_binary_sha256": "5b5a1b97050abd650f2db361606ad2ee9e1182a73fde596b9d99ca8b96112947"
+  },
+  "profile": {
+    "method": "Host wall timing in isolated instrumented baseline",
+    "cpu_selection_median_us": {
+      "4": 958,
+      "8": 1860
+    },
+    "gpu_counters": "unmeasured"
+  },
+  "tests": {
+    "unit_and_gpu_tests_passed": 5,
+    "frozen_protocol_checks": "pass",
+    "serial_and_batch8_reference_cases": 6
+  },
+  "trials": {
+    "A1-clean": {
+      "rates": {
+        "1": 37.07193230409338,
+        "4": 205.59956002635658,
+        "8": 295.0625652507279
+      },
+      "status": "pass",
+      "binary_sha256": "6026a023ea0b588a3210f8823f97c6f65963cb9920e224e005599b5e6c5e7437",
+      "controller_manifest_sha256": "d7910b6dba8b969d2fa510504775dc9f7b6f7945c808b5b7fd6699d146ef890c",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 3,
+      "overlap_samples": 18,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 14.067161560058594,
+      "maximum_production_health_seconds": 0.0026756208389997482,
+      "http_time_to_first_token": "unmeasured; endpoint returns a complete non-streaming response",
+      "latency_seconds": {
+        "1": {
+          "median": 3.4643444903194904,
+          "maximum": 3.484385235235095
+        },
+        "4": {
+          "median": 2.623181131668389,
+          "maximum": 3.189728695899248
+        },
+        "8": {
+          "median": 3.5002446277067065,
+          "maximum": 3.5277482997626066
+        }
+      },
+      "benchmark_failed_requests": 0
+    },
+    "B1": {
+      "rates": {
+        "1": 103.10761362158934,
+        "4": 453.52145018362876,
+        "8": 900.84558229982
+      },
+      "status": "pass",
+      "binary_sha256": "5b5a1b97050abd650f2db361606ad2ee9e1182a73fde596b9d99ca8b96112947",
+      "controller_manifest_sha256": "d7910b6dba8b969d2fa510504775dc9f7b6f7945c808b5b7fd6699d146ef890c",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 58,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 14.096309661865234,
+      "maximum_production_health_seconds": 0.00270778127014637,
+      "http_time_to_first_token": "unmeasured; endpoint returns a complete non-streaming response",
+      "latency_seconds": {
+        "1": {
+          "median": 1.249381896108389,
+          "maximum": 1.2546778861433268
+        },
+        "4": {
+          "median": 1.135750288143754,
+          "maximum": 1.1399804707616568
+        },
+        "8": {
+          "median": 1.1400134237483144,
+          "maximum": 1.149436755105853
+        }
+      },
+      "benchmark_failed_requests": 0
+    },
+    "B2": {
+      "rates": {
+        "1": 102.95509321578226,
+        "4": 453.72820640237427,
+        "8": 898.8251195471499
+      },
+      "status": "pass",
+      "binary_sha256": "5b5a1b97050abd650f2db361606ad2ee9e1182a73fde596b9d99ca8b96112947",
+      "controller_manifest_sha256": "d7910b6dba8b969d2fa510504775dc9f7b6f7945c808b5b7fd6699d146ef890c",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 14,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 14.067676544189453,
+      "maximum_production_health_seconds": 0.0033386442810297012,
+      "http_time_to_first_token": "unmeasured; endpoint returns a complete non-streaming response",
+      "latency_seconds": {
+        "1": {
+          "median": 1.2513166815042496,
+          "maximum": 1.2554595358669758
+        },
+        "4": {
+          "median": 1.1339921867474914,
+          "maximum": 1.1414093412458897
+        },
+        "8": {
+          "median": 1.1461537461727858,
+          "maximum": 1.1536365579813719
+        }
+      },
+      "benchmark_failed_requests": 0
+    },
+    "A2": {
+      "rates": {
+        "1": 100.25575654545474,
+        "4": 394.66988614275283,
+        "8": 714.9905545594206
+      },
+      "status": "pass",
+      "binary_sha256": "6026a023ea0b588a3210f8823f97c6f65963cb9920e224e005599b5e6c5e7437",
+      "controller_manifest_sha256": "d7910b6dba8b969d2fa510504775dc9f7b6f7945c808b5b7fd6699d146ef890c",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 6,
+      "overlap_samples": 18,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 14.037967681884766,
+      "maximum_production_health_seconds": 0.0026513319462537766,
+      "http_time_to_first_token": "unmeasured; endpoint returns a complete non-streaming response",
+      "latency_seconds": {
+        "1": {
+          "median": 1.2823336962610483,
+          "maximum": 1.291717566549778
+        },
+        "4": {
+          "median": 1.3053756542503834,
+          "maximum": 1.3101118635386229
+        },
+        "8": {
+          "median": 1.4329687179997563,
+          "maximum": 1.45271266810596
+        }
+      },
+      "benchmark_failed_requests": 0
+    },
+    "B3": {
+      "rates": {
+        "1": 103.43365482918108,
+        "4": 455.96238490024166,
+        "8": 904.2563141934596
+      },
+      "status": "pass",
+      "binary_sha256": "5b5a1b97050abd650f2db361606ad2ee9e1182a73fde596b9d99ca8b96112947",
+      "controller_manifest_sha256": "d7910b6dba8b969d2fa510504775dc9f7b6f7945c808b5b7fd6699d146ef890c",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 15,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 14.059925079345703,
+      "maximum_production_health_seconds": 0.0024436358362436295,
+      "http_time_to_first_token": "unmeasured; endpoint returns a complete non-streaming response",
+      "latency_seconds": {
+        "1": {
+          "median": 1.2454411163926125,
+          "maximum": 1.2512386124581099
+        },
+        "4": {
+          "median": 1.1284860288724303,
+          "maximum": 1.1342271659523249
+        },
+        "8": {
+          "median": 1.137273920699954,
+          "maximum": 1.1443642172962427
+        }
+      },
+      "benchmark_failed_requests": 0
+    },
+    "B4": {
+      "rates": {
+        "1": 103.12449609055065,
+        "4": 455.68144621837575,
+        "8": 903.4389495352781
+      },
+      "status": "pass",
+      "binary_sha256": "5b5a1b97050abd650f2db361606ad2ee9e1182a73fde596b9d99ca8b96112947",
+      "controller_manifest_sha256": "d7910b6dba8b969d2fa510504775dc9f7b6f7945c808b5b7fd6699d146ef890c",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 16,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 14.062503814697266,
+      "maximum_production_health_seconds": 0.0025182124227285385,
+      "http_time_to_first_token": "unmeasured; endpoint returns a complete non-streaming response",
+      "latency_seconds": {
+        "1": {
+          "median": 1.2476240526884794,
+          "maximum": 1.256799902766943
+        },
+        "4": {
+          "median": 1.128494187258184,
+          "maximum": 1.1378109976649284
+        },
+        "8": {
+          "median": 1.138667318969965,
+          "maximum": 1.146351519972086
+        }
+      },
+      "benchmark_failed_requests": 0
+    },
+    "A3": {
+      "rates": {
+        "1": 100.88353026363357,
+        "4": 394.02239641329555,
+        "8": 717.0645161341795
+      },
+      "status": "pass",
+      "binary_sha256": "6026a023ea0b588a3210f8823f97c6f65963cb9920e224e005599b5e6c5e7437",
+      "controller_manifest_sha256": "d7910b6dba8b969d2fa510504775dc9f7b6f7945c808b5b7fd6699d146ef890c",
+      "completed_benchmark_requests": 39,
+      "completed_benchmark_tokens": 4992,
+      "mixed_length_rounds": 7,
+      "overlap_samples": 16,
+      "production_unchanged": true,
+      "experimental_process_stopped": true,
+      "minimum_available_gib": 14.055347442626953,
+      "maximum_production_health_seconds": 0.0027127694338560104,
+      "http_time_to_first_token": "unmeasured; endpoint returns a complete non-streaming response",
+      "latency_seconds": {
+        "1": {
+          "median": 1.2738023530691862,
+          "maximum": 1.2840141877532005
+        },
+        "4": {
+          "median": 1.3075874848291278,
+          "maximum": 1.3166919834911823
+        },
+        "8": {
+          "median": 1.4325902890414,
+          "maximum": 1.4406219776719809
+        }
+      },
+      "benchmark_failed_requests": 0
+    }
+  },
+  "initial_decision": {
+    "accepted": false,
+    "decision": "retain for review only",
+    "concurrency": {
+      "4": {
+        "rates_abba": [
+          205.59956002635658,
+          453.52145018362876,
+          453.72820640237427,
+          394.66988614275283
+        ],
+        "mean_gain": 0.5114040242694786,
+        "baseline_spread": 0.9196047213921985,
+        "pass": false
+      },
+      "8": {
+        "rates_abba": [
+          295.0625652507279,
+          900.84558229982,
+          898.8251195471499,
+          714.9905545594206
+        ],
+        "mean_gain": 0.7817584704705822,
+        "baseline_spread": 1.4231828729336136,
+        "pass": false
+      }
+    }
+  },
+  "repeat_decision": {
+    "accepted": true,
+    "decision": "retain for review only",
+    "concurrency": {
+      "4": {
+        "rates_abba": [
+          394.66988614275283,
+          455.96238490024166,
+          455.68144621837575,
+          394.02239641329555
+        ],
+        "mean_gain": 0.15589292716812064,
+        "baseline_spread": 0.0016432815376772325,
+        "pass": true
+      },
+      "8": {
+        "rates_abba": [
+          714.9905545594206,
+          904.2563141934596,
+          903.4389495352781,
+          717.0645161341795
+        ],
+        "mean_gain": 0.262308482908552,
+        "baseline_spread": 0.0029006838783161015,
+        "pass": true
+      }
+    }
+  },
+  "initial_failure": "First baseline call stopped before allocation because port 18082 retained TIME_WAIT sockets. No listener remained. Preserved failure and used cooldown.",
+  "deployment": "Research artifacts only; production and stable canary unchanged.",
+  "additional_full_response_parity": {
+    "status": "pass",
+    "compared_full_128_token_outputs": 117,
+    "baseline": "A2",
+    "compared": [
+      "B3",
+      "B4",
+      "A3"
+    ]
+  }
+}
