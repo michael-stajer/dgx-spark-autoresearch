@@ -1,0 +1,27 @@
+{
+  "status": "pass",
+  "cases": 36,
+  "compared_values": 985088,
+  "nonidentical_values": 0,
+  "invalid_inputs": 15,
+  "oracle_mutations_detected": {
+    "no_overlap": 126,
+    "wrong_rope": 98
+  },
+  "reference_sha256": "5bfb3377fb631efe9d21c8d4659ddf488a9ac5f2d4629a0453776d10108a9359",
+  "prepared_sha256": "fe875196f835d4bfa06ce0041160b4d1b9c175f51d4499165dc9fcb5df1e3bf3",
+  "binary_sha256": "405032e501ab5ad95d1bbbe4a485fabaaf93ce62e41b015bc975bfea955c82c4",
+  "comparison": "exact FP32 pooled/state values and exact BF16 quantized cache against independent scalar reference",
+  "ratios": [
+    4,
+    128
+  ],
+  "head_dims": [
+    128,
+    512
+  ],
+  "decode_continuity": true,
+  "learned_projections": true,
+  "indexer_rotation": false,
+  "full_model": false
+}

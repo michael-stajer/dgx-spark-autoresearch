@@ -1,0 +1,12 @@
+{
+  "checkpoint_tensor_bytes": 166878536440,
+  "tensors": 72317,
+  "available_bytes": [
+    22729867264,
+    25739927552
+  ],
+  "combined_available_bytes": 48469794816,
+  "additional_fully_resident_copy_fits": false,
+  "interpretation": "read-only capacity snapshot, not a full model load or an NVMe-backed feasibility test",
+  "full_model_trial": false
+}

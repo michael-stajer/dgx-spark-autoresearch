@@ -1,0 +1,8 @@
+{
+  "status": "pass",
+  "tests": 7,
+  "failures": 0,
+  "suite": "checkpoint::tests",
+  "scope": "bounded safetensors reader, no GPU execution",
+  "source_sha256": "f3dc9cd9b9552cf2dce55529a5d5f16d3252830a5509a1bea527e3cbd5164351"
+}

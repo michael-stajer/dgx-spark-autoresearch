@@ -106,7 +106,7 @@ The generator uses synthetic weights, a16-token vocabulary, width128 and one att
 Its first layer uses hash routing and no compression, following the installed V4 first-layer path.
 Each allowed token selects six experts from a sparse bank in the full0..255 expert namespace.
 These random weights have no language ability. There is no tokenizer, trained small checkpoint or HTTP server.
-Production V4's multi-head projections, compression/indexer, full checkpoint loading and DSpark remain unqualified.
+Production V4's multi-head projections, full compression/indexer integration, full checkpoint loading and DSpark remain unqualified.
 
 Modes7–11 select HC, complete FFN, sparse attention, reduced attention layer and tiny generation, respectively.
 The attention core separately tests64 heads and head width512; the assembled reduced layer uses one128-wide head.
@@ -143,3 +143,48 @@ The HC baseline uses double-precision exponentials followed by FP32 rounding to 
 This is an inspectable correctness choice, not a performance optimization.
 The scalar projections, frequent allocations and host transfers also prioritize semantics over speed.
 No new token-throughput improvement is claimed.
+
+## Learned compression and indexer arithmetic
+
+Modes12/13 implement projected/full learned KV compression. They cover ratio4 overlapping windows and ratio128 non-overlapping windows.
+Decode accepts one token and explicit FP32 state; prefill accepts a bounded chunk from position0.
+The reference compares prefill with incremental decoding, including incomplete windows and consecutive compression boundaries.
+The attention compressor performs FP32 learned pooling, BF16 RMSNorm, RoPE and native64-value FP8 KV simulation.
+The indexer compressor instead applies a128-wide Hadamard rotation and native32-value FP4 simulation.
+These are checkpoint-native operations, not additional lossy compression for speed.
+
+Mode14 tests Hadamard rotation and FP4 simulation. Mode15 adds index scores and causal top-k selection.
+Queries enter after their learned projection and RoPE; keys enter after indexer compression and quantization.
+Head weights enter already scaled and rounded to BF16. Score products preserve the reference's BF16 boundaries.
+The score fixture tests up to64 heads, but does not implement learned query/weight projections or distributed score reduction.
+Ties select ascending IDs. Installed-framework tie parity and real indexer parity remain unqualified.
+
+Mode10 optionally composes a learned ratio128 compressor with the reduced complete attention layer.
+It tests rows1/4/8, window rollover, and compression boundaries at positions127 and255.
+Its returned sliding cache uses chronological order, rather than the production reference's circular physical layout.
+The sparse index order preserves chronological attention. Cache conversion is required before mixing these representations.
+The assembled layer still has one128-wide head and stepwise input. Ratio4 assembly requires a complete learned indexer and is rejected.
+The one-block generator remains uncompressed; these new attention fixtures do not establish full-model generation or serving.
+
+The bounded Rust safetensors reader loads four tensors for a real compressor, preserving BF16/F32 values.
+It checks architecture, shape, dtype, byte ranges, file boundaries, size caps, finite values and resolved shard paths.
+It does not map entire shards or load the full checkpoint. Seven CPU tests cover valid decoding and malformed files.
+One real4096→1024 compressor projection and first pooled token match the independent private checkpoint oracle.
+Inputs and previous state are synthetic. Weights and raw real-weight outputs stay private.
+
+```sh
+cargo test --release --offline
+python3 compressor_reference.py --prepare /protected/compressor.json
+python3 compressor_reference.py --evaluate target/release/spark-deepseek-experts receipt.json /protected/compressor.json
+python3 compressed_layer_reference.py --prepare /protected/layer.json
+python3 compressed_layer_reference.py --evaluate target/release/spark-deepseek-experts layer-receipt.json /protected/layer.json
+python3 indexer_reference.py --prepare /protected/indexer.json
+python3 indexer_reference.py --evaluate target/release/spark-deepseek-experts indexer-receipt.json /protected/indexer.json
+python3 real_compressor_reference.py --prepare /read-only/checkpoint /private/real.json
+python3 real_compressor_reference.py --evaluate target/release/spark-deepseek-experts /read-only/checkpoint /private/real.json real-receipt.json
+```
+
+Run evaluation through the same external production guards and300-second wrapper described above.
+Freeze all imported reference files as well as prepared arrays. Publish only summary receipts.
+Current scalar kernels, allocations and host state transfers establish correctness, not an efficient production engine.
+Multi-head/grouped production attention, complete ratio4 indexer integration, YaRN/full-context parity, full checkpoint loading and DSpark remain open.

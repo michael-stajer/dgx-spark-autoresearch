@@ -1,0 +1,34 @@
+{
+  "status": "pass",
+  "new_cases": 90,
+  "new_compared_values": 4239552,
+  "regression_cases": 160,
+  "regression_compared_values": 209355,
+  "binary_sha256": "405032e501ab5ad95d1bbbe4a485fabaaf93ce62e41b015bc975bfea955c82c4",
+  "guard_phases": 5,
+  "head_samples": 91,
+  "peer_samples": 16,
+  "min_available_kib": 21069548,
+  "min_peer_available_kib": 25107592,
+  "max_health_seconds": 0.00212947279214859,
+  "production_api_checks": [
+    "health",
+    "models",
+    "chat",
+    "stream",
+    "tool_call",
+    "tool_result_continuation",
+    "responses",
+    "background_response_polling",
+    "queue"
+  ],
+  "session_production_unchanged": true,
+  "controller_manifest": "pass",
+  "experimental_ports_closed": [
+    18080,
+    18082
+  ],
+  "peer_worker_inactive": true,
+  "full_model": false,
+  "throughput_claim": false
+}
