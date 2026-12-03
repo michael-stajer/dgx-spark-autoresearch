@@ -1,0 +1,13 @@
+{
+  "status": "pass",
+  "tokens_match": true,
+  "prompt_tokens": 4,
+  "generated_tokens": 2,
+  "trained_layers": 43,
+  "forward_layer_steps": 215,
+  "elapsed_seconds": 180.5243560243398,
+  "disk_streamed_weights": true,
+  "serving_qualified": false,
+  "throughput_claim": false,
+  "binary_sha256": "0a1caf27f6d76571bef447a4a2b74bebeb447548c0a2942c841f7de7ac062f69"
+}

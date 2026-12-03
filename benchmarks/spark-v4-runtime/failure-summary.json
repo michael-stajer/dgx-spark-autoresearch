@@ -1,0 +1,16 @@
+{
+  "status": "pass",
+  "invalid_requests_rejected": [
+    "shape",
+    "position",
+    "token",
+    "head",
+    "truncated",
+    "oversized",
+    "malformed"
+  ],
+  "coordinator_loss_peer_observed_active": true,
+  "peer_stopped_after_coordinator_loss": true,
+  "production_changed": false,
+  "formal_protocol_qualification": false
+}
