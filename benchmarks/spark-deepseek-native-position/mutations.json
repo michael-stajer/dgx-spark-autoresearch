@@ -1,0 +1,11 @@
+{
+  "status": "pass",
+  "mutation_checks": 4,
+  "detected": [
+    "compressed_theta",
+    "yarn_factor",
+    "compressed_group_start",
+    "window_yarn"
+  ],
+  "cuda_used": false
+}

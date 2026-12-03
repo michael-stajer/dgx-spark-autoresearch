@@ -14,13 +14,27 @@ pub fn run(v: &Value, rows: usize, n: usize) -> Result<Value> {
     let steps = size(v, "steps", 1, 4)?;
     let start = size(v, "position", 0, 508)?;
     let m = &v["model"];
-    let freq = v["frequencies"]
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("step frequencies required"))?;
-    ensure!(freq.len() == steps, "step frequency count");
     let mut state = v["attention_state"].clone();
     let ratio = size(&m["attn"], "ratio", 4, 128)?;
     ensure!([4, 128].contains(&ratio), "compressed tiny ratio4/128 only");
+    let native = crate::position_config::native(v)?;
+    let generated;
+    let freq = if native {
+        ensure!(
+            v.get("frequencies").is_none(),
+            "native frequency mode rejects supplied step frequencies"
+        );
+        generated = (start..start + steps)
+            .map(|position| crate::position_config::step(position, ratio))
+            .collect::<Result<Vec<_>>>()?;
+        &generated
+    } else {
+        let f = v["frequencies"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("step frequencies required"))?;
+        ensure!(f.len() == steps, "step frequency count");
+        f
+    };
     let initial = v["tokens"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("initial tokens required"))?;
@@ -133,7 +147,7 @@ pub fn run(v: &Value, rows: usize, n: usize) -> Result<Value> {
     Ok(
         json!({"tokens":generated,"logits":trace,"attention_trace":attention_trace,
         "attention_state":state,"synthetic_tiny_generation":true,"layers":1,"hidden_size":128,
-        "vocab_size":16,"compressed_layers":1,"supplied_frequencies":true,
+        "vocab_size":16,"compressed_layers":1,"supplied_frequencies":!native,"native_frequencies":native,
         "two_host_experts":v.get("worker").is_some(),"distributed_attention":false,
         "full_production_model":false,"http_serving":false}),
     )

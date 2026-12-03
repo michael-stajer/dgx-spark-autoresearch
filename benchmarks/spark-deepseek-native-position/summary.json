@@ -1,0 +1,20 @@
+{
+  "status": "qualified bounded native-position fixture",
+  "cpu_cases": 1935,
+  "cpu_compared_values": 132288,
+  "cpu_tests": 20,
+  "mutation_checks": 4,
+  "new_generation_cases": 12,
+  "new_generation_values": 11201188,
+  "regression_cases": 6,
+  "exact_framework_cpu_frequencies": true,
+  "synthetic_generation": true,
+  "supplied_initial_state": true,
+  "distributed_attention": false,
+  "native_positions_in_direct_attention_modes": false,
+  "full_model": false,
+  "throughput_claim": false,
+  "production_deployment": false,
+  "harness_error": "Initial evaluator import path was wrong; stopped before CUDA, fixed and retained privately.",
+  "prior_allocation_ceiling": "Fresh guarded tiny GPU contexts passed; earlier Qwen context failure remains unexplained."
+}
