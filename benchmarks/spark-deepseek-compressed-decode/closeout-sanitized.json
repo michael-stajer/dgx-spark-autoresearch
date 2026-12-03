@@ -1,0 +1,65 @@
+{
+  "status": "pass",
+  "scope": "native learned compressed attention and synthetic compressed generation; no full model or throughput",
+  "new_cases": 51,
+  "new_compared_values": 19773570,
+  "regression_cases": 54,
+  "regression_compared_values": 5182658,
+  "cpu_tests": 14,
+  "synthetic_decode_cases": 37,
+  "synthetic_generation_local_cases": 6,
+  "synthetic_generation_linked_cases": 6,
+  "actual_checkpoint_local_group_cases": 2,
+  "invalid_decode_inputs": 14,
+  "invalid_generation_inputs": 9,
+  "worker_faults_rejected": 2,
+  "mutation_checks": 4,
+  "binary_sha256": "b93a356fef21db5ae4fa9a2c243d4f72f2bdd8e57d058d3f341eee6b37d032ab",
+  "peer_binary_sha256": "b93a356fef21db5ae4fa9a2c243d4f72f2bdd8e57d058d3f341eee6b37d032ab",
+  "successful_guarded_phases": 21,
+  "head_samples": 567,
+  "peer_samples": 94,
+  "min_available_kib": 18915308,
+  "min_peer_available_kib": 24813272,
+  "max_health_seconds": 0.0024328716099262238,
+  "production_api_checks": [
+    "health",
+    "models",
+    "chat",
+    "stream",
+    "tool_call",
+    "tool_result_continuation",
+    "responses",
+    "background_response_polling",
+    "queue"
+  ],
+  "production_fingerprints_unchanged": true,
+  "controller_manifest": "pass",
+  "experimental_ports_closed": [
+    18080,
+    18082
+  ],
+  "peer_worker_active": false,
+  "production_offline": false,
+  "framework_exact_parity": false,
+  "supplied_frequencies": true,
+  "distributed_attention": false,
+  "two_host_expert_parallel": true,
+  "full_model": false,
+  "full_context": false,
+  "throughput_claim": false,
+  "earlier_failure": {
+    "error": "layer op0 CUDA error2",
+    "result": "not a correctness pass; two redundant full-request weight clones removed before final qualification",
+    "failed_guard_samples": 10,
+    "min_available_kib": 19135900,
+    "memory_cap_changed": false
+  },
+  "yielded_to_production_phases": [
+    "old regression; resumed in smaller phases after independent live idle read"
+  ],
+  "cpu_preparation_harness_failures": [
+    "missing ARM64 attention-oracle path; built unchanged independent oracle",
+    "duplicate compressor keyword in Python request merge; corrected merge before freezing expectations"
+  ]
+}

@@ -1,5 +1,5 @@
 //! Learned multi-head window attention. Supplied frequencies, single-step decode.
-use crate::{bytes, circular, floats, layer, size};
+use crate::{bytes, circular, compressed_decode, floats, layer, size};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -37,6 +37,9 @@ fn norm(x: &[f32], v: &Value, rows: usize, dim: usize) -> Result<Vec<f32>> {
 /// The supplied heads and groups are local. FP8 output includes one BF16 rounding.
 /// This is a local projection, not a distributed all-reduce.
 pub fn output(v: &Value, rows: usize, hidden: usize) -> Result<Value> {
+    output_impl(v, rows, hidden, &v["attended"])
+}
+fn output_impl(v: &Value, rows: usize, hidden: usize, attended: &Value) -> Result<Value> {
     ensure!(hidden >= 128 && hidden % 128 == 0, "invalid hidden width");
     let heads = size(v, "heads", 1, 64)?;
     let dim = size(v, "head_dim", 128, 512)?;
@@ -44,7 +47,7 @@ pub fn output(v: &Value, rows: usize, hidden: usize) -> Result<Value> {
     let groups = size(v, "groups", 1, 8)?;
     ensure!(heads % groups == 0, "heads must divide into groups");
     let rank = aligned(v, "output_rank", 128, 1024)?;
-    let input = bounded(&v["attended"], rows * heads * dim, 100.)?;
+    let input = bounded(attended, rows * heads * dim, 100.)?;
     let freq = frequencies(v)?;
     let derotated = layer::op(4, &input, &[], &[], &[], &freq, rows * heads, dim, 1)?;
     let group_width = heads / groups * dim;
@@ -90,10 +93,15 @@ pub fn run(v: &Value, rows: usize, hidden: usize) -> Result<Value> {
     ensure!(heads % groups == 0, "heads must divide into groups");
     let _ = aligned(v, "output_rank", 128, 1024)?;
     let position = size(v, "position", 0, 1_048_575)?;
+    let ratio = size(v, "ratio", 0, 128)?;
     ensure!(
-        v["ratio"] == 0,
-        "learned circular layer currently requires ratio0"
+        [0, 4, 128].contains(&ratio),
+        "unsupported compression ratio"
     );
+    ensure!(v["mode"] == 20 || ratio == 0, "mode18 requires ratio0");
+    if ratio != 0 {
+        ensure!(position <= 511, "compressed decode fixture position cap511");
+    }
     let x = bounded(&v["input"], rows * hidden, 100.)?;
     let freq = frequencies(v)?;
     // Validate projection arrays before the first GPU call.
@@ -124,21 +132,33 @@ pub fn run(v: &Value, rows: usize, hidden: usize) -> Result<Value> {
     let kv = norm(&kv, &v["kvnorm"], rows, dim)?;
     let kv = layer::op(4, &kv, &[], &[], &[], &freq, rows, dim, 0)?;
     let kv = layer::op(5, &kv, &[], &[], &[], &[], rows, dim, 0)?;
-    let attended = circular::run(
-        &json!({"heads":heads,"position":position,"ratio":0,
-        "window_cache":v["window_cache"],"new_kv":kv,"compressed_cache":[],
-        "q":q,"sink":v["sink"],"softmax_scale":(dim as f32).sqrt().recip()}),
-        rows,
-        dim,
-    )?;
-    let mut request = v.clone();
-    request["attended"] = attended["output"].clone();
-    let y = output(&request, rows, hidden)?;
-    Ok(
-        json!({"output":y["output"],"query_latent":qr,"q":q,"new_kv":kv,
+    let attended = if ratio == 0 {
+        circular::run(
+            &json!({"heads":heads,"position":position,"ratio":0,
+            "window_cache":v["window_cache"],"new_kv":kv,"compressed_cache":[],
+            "q":q,"sink":v["sink"],"softmax_scale":(dim as f32).sqrt().recip()}),
+            rows,
+            dim,
+        )?
+    } else {
+        compressed_decode::run(v, rows, hidden, dim, &x, &qr, &q, &kv)?
+    };
+    let y = output_impl(v, rows, hidden, &attended["output"])?;
+    let mut result = json!({"output":y["output"],"query_latent":qr,"q":q,"new_kv":kv,
         "window_cache":attended["window_cache"],"indices":attended["indices"],
         "attended":attended["output"],"derotated":y["derotated"],"grouped_output":y["grouped_output"],
-        "learned_uncompressed_decode":true,"supplied_frequencies":true,
-        "compression":false,"full_model":false}),
-    )
+        "learned_uncompressed_decode":ratio == 0,"supplied_frequencies":true,
+        "compression":ratio != 0,"full_model":false});
+    if ratio != 0 {
+        for key in [
+            "compression_state",
+            "compressed_cache",
+            "indexer_state",
+            "indexer_cache",
+            "selection",
+        ] {
+            result[key] = attended[key].clone();
+        }
+    }
+    Ok(result)
 }

@@ -325,6 +325,89 @@ pub fn output_group(root: &Path, layer: usize, group: usize) -> Result<Value> {
     )
 }
 
+/// Full learned attention for one local output group. Other attention heads are omitted.
+/// Indexer heads stay global: reducing their count would change weight scaling.
+pub fn compressed_attention_group(root: &Path, layer: usize, group: usize) -> Result<Value> {
+    ensure!(layer < 43 && group < 8, "invalid attention layer/group");
+    let root = root.canonicalize()?;
+    let config = small_json(&root.join("config.json"))?;
+    ensure!(
+        config["q_lora_rank"] == 1024,
+        "attention query rank mismatch"
+    );
+    ensure!(
+        config["rms_norm_eps"] == json!(1e-6),
+        "attention epsilon mismatch"
+    );
+    let mut output = output_group(&root, layer, group)?;
+    let mut compressor = compressor(&root, layer)?;
+    compressor["rotate"] = json!(false);
+    let index = small_json(&root.join("model.safetensors.index.json"))?;
+    let map = &index["weight_map"];
+    let prefix = format!("layers.{layer}.attn");
+    let fp8 = |name: &str,
+               shape: [usize; 2],
+               selected: Option<(usize, usize, usize, usize)>|
+     -> Result<Value> {
+        let w = raw_region(
+            &root,
+            map,
+            &format!("{prefix}.{name}.weight"),
+            "F8_E4M3",
+            &shape,
+            selected,
+        )?;
+        let scales = selected.map(|(r, nr, c, nc)| (r / 128, nr / 128, c / 128, nc / 128));
+        let s = raw_region(
+            &root,
+            map,
+            &format!("{prefix}.{name}.scale"),
+            "F8_E8M0",
+            &[shape[0] / 128, shape[1] / 128],
+            scales,
+        )?;
+        ensure!(
+            w.iter().all(|b| b & 127 != 127) && s.iter().all(|b| (95..=159).contains(b)),
+            "invalid attention FP8 weights/scales"
+        );
+        Ok(json!({"weight":w,"scale":s}))
+    };
+    output["query_rank"] = json!(1024);
+    output["wqa"] = fp8("wq_a", [1024, 4096], None)?;
+    output["wqb"] = fp8("wq_b", [32768, 1024], Some((group * 4096, 4096, 0, 1024)))?;
+    output["wkv"] = fp8("wkv", [512, 4096], None)?;
+    output["qnorm"] = json!(tensor(
+        &root,
+        map,
+        &format!("{prefix}.q_norm.weight"),
+        "BF16",
+        &[1024]
+    )?);
+    output["kvnorm"] = json!(tensor(
+        &root,
+        map,
+        &format!("{prefix}.kv_norm.weight"),
+        "BF16",
+        &[512]
+    )?);
+    let sink = tensor(&root, map, &format!("{prefix}.attn_sink"), "F32", &[64])?;
+    output["sink"] = json!(&sink[group * 8..(group + 1) * 8]);
+    output["ratio"] = compressor["ratio"].clone();
+    output["compressor"] = compressor;
+    if output["ratio"] == 4 {
+        let mut indexer = indexer(&root, layer)?;
+        let prefix = format!("{prefix}.indexer.compressor");
+        indexer["compressor"] = json!({"ratio":4,"rotate":true,
+            "ape":tensor(&root,map,&format!("{prefix}.ape"),"F32",&[4,256])?,
+            "norm":tensor(&root,map,&format!("{prefix}.norm.weight"),"BF16",&[128])?,
+            "wkv":tensor(&root,map,&format!("{prefix}.wkv.weight"),"BF16",&[256,4096])?,
+            "wgate":tensor(&root,map,&format!("{prefix}.wgate.weight"),"BF16",&[256,4096])?});
+        indexer["index_topk"] = json!(512);
+        output["indexer"] = indexer;
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,6 +614,14 @@ mod tests {
         std::fs::write(t.0.join("config.json"), b"{}").unwrap();
         assert!(indexer(&t.0, 2).is_err());
         assert!(indexer(&t.0, 43).is_err());
+    }
+    #[test]
+    fn rejects_wrong_compressed_attention_architecture_before_weights() {
+        let t = Temp::new();
+        std::fs::write(t.0.join("config.json"), b"{}").unwrap();
+        assert!(compressed_attention_group(&t.0, 2, 0).is_err());
+        assert!(compressed_attention_group(&t.0, 43, 0).is_err());
+        assert!(compressed_attention_group(&t.0, 2, 8).is_err());
     }
     #[test]
     fn rejects_wrong_architecture_before_weights() {

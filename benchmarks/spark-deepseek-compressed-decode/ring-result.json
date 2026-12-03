@@ -1,0 +1,16 @@
+{
+  "status": "pass",
+  "cases": 30,
+  "compared_values": 2181361,
+  "nonidentical_values": 0,
+  "invalid_inputs": 15,
+  "manifest_sha256": "e0691ebd36b84452109a505433769046ca84c9b5ca72f2e8b32a25c4509488eb",
+  "reference_sha256": "66e7c9233851b28dac48423e90fea6682e0e9e9fd2c4b7ba2c3dfbcf67ac1df1",
+  "binary_sha256": "b93a356fef21db5ae4fa9a2c243d4f72f2bdd8e57d058d3f341eee6b37d032ab",
+  "selection": "128 window plus up to512 selected compressed entries; up to64 heads of512 features",
+  "cache_layout": "fixed128 circular window; compressed offset128",
+  "full_model": false,
+  "full_context": false,
+  "checkpoint_weights": false,
+  "throughput_claim": false
+}

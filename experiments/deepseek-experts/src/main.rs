@@ -1,6 +1,8 @@
 mod attention;
 mod checkpoint;
 mod circular;
+mod compressed_decode;
+mod compressed_tiny;
 mod compressor;
 mod hc;
 mod indexer;
@@ -80,7 +82,7 @@ fn bytes(v: &Value, n: usize) -> Result<Vec<u8>> {
         .collect()
 }
 fn run(v: Value) -> Result<Value> {
-    let mode = size(&v, "mode", 0, 19)?;
+    let mode = size(&v, "mode", 0, 21)?;
     let rows = size(&v, "rows", 1, 8)?;
     let n = size(&v, "n", 1, 4096)?;
     let mem = std::fs::read_to_string("/proc/meminfo")?;
@@ -97,7 +99,10 @@ fn run(v: Value) -> Result<Value> {
         std::env::var_os("CUDA_DEVICE_MODALITY").is_none(),
         "unset CUDA_DEVICE_MODALITY"
     );
-    if mode == 18 {
+    if mode == 21 {
+        return compressed_tiny::run(&v, rows, n);
+    }
+    if mode == 18 || mode == 20 {
         return projections::run(&v, rows, n);
     }
     if mode == 19 {
@@ -286,6 +291,15 @@ fn main() -> Result<()> {
             )?),
             16,
         )
+    } else if args.len() == 5 && args[1] == "--compressed-attention-checkpoint" {
+        (
+            Some(checkpoint::compressed_attention_group(
+                std::path::Path::new(&args[2]),
+                args[3].parse()?,
+                args[4].parse()?,
+            )?),
+            20,
+        )
     } else if args.len() == 5 && args[1] == "--output-group-checkpoint" {
         (
             Some(checkpoint::output_group(
@@ -298,7 +312,7 @@ fn main() -> Result<()> {
     } else {
         ensure!(
             args.len() == 1,
-            "use --compressor-checkpoint/--indexer-checkpoint ROOT LAYER or --output-group-checkpoint ROOT LAYER GROUP"
+            "use --compressor-checkpoint/--indexer-checkpoint ROOT LAYER or --output-group-checkpoint/--compressed-attention-checkpoint ROOT LAYER GROUP"
         );
         (None, 0)
     };
@@ -313,7 +327,24 @@ fn main() -> Result<()> {
                 .as_object_mut()
                 .ok_or_else(|| anyhow::anyhow!("request object required"))?;
             for (key, value) in weights.as_object().unwrap() {
-                object.insert(key.clone(), value.clone());
+                if checkpoint_mode == 20 && (key == "compressor" || key == "indexer") {
+                    fn merge(target: &mut Value, weights: &Value) {
+                        if let (Some(a), Some(b)) = (target.as_object_mut(), weights.as_object()) {
+                            for (k, v) in b {
+                                if let Some(old) = a.get_mut(k) {
+                                    merge(old, v);
+                                } else {
+                                    a.insert(k.clone(), v.clone());
+                                }
+                            }
+                        } else {
+                            *target = weights.clone();
+                        }
+                    }
+                    merge(object.entry(key.clone()).or_insert(json!({})), value);
+                } else {
+                    object.insert(key.clone(), value.clone());
+                }
             }
         }
         println!("{}", run(v)?);
