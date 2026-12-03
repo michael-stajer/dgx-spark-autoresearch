@@ -17,10 +17,10 @@ pub fn execute(c: &Catalog, layer: usize, tokens: &[u64], hidden: &[f32]) -> Res
     let w = hc::HcWeights::load(c, layer, "ffn")?;
     let pre = hc::execute(&w, rows, hidden, &vec![0.; rows * 4096])?;
     let moe = moe::execute(c, layer, tokens, &pre.normalized)?;
-    let post = hc::execute(&w, rows, hidden, &moe.output)?;
+    let output = hc::apply(&pre, rows, hidden, &moe.output)?;
     Ok(FfnOutput {
         normalized: pre.normalized,
         moe,
-        output: post.output,
+        output,
     })
 }

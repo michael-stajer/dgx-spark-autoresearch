@@ -24,6 +24,13 @@ pub(crate) fn embedding(c: &Catalog, token: u64) -> Result<Vec<f32>> {
     Ok(out)
 }
 pub(crate) fn head(c: &Catalog, x: &[f32]) -> Result<Vec<f32>> {
+    head_batch(c, x, 1)
+}
+pub(crate) fn head_batch(c: &Catalog, x: &[f32], rows: usize) -> Result<Vec<f32>> {
+    ensure!(
+        (1..=8).contains(&rows) && x.len() == rows * 16384,
+        "head batch shape"
+    );
     let mut weight = floating(c, "hc_head_fn", Dtype::F32, &[4, 16384])?;
     weight.resize(24 * 16384, 0.);
     let mut base = floating(c, "hc_head_base", Dtype::F32, &[4])?;
@@ -36,14 +43,18 @@ pub(crate) fn head(c: &Catalog, x: &[f32]) -> Result<Vec<f32>> {
         hc_scale: vec![scale, 0., 0.],
         norm_weight: norm,
     };
-    let hidden = hc::execute(&w, 1, x, &vec![0.; 4096])?.normalized;
+    let hidden = hc::execute(&w, rows, x, &vec![0.; rows * 4096])?.normalized;
     c.require("head.weight", Dtype::BF16, &[129280, 4096])?;
-    let mut logits = Vec::with_capacity(129280);
-    for start in (0..129280).step_by(1024) {
-        let count = 1024.min(129280 - start);
-        let mut raw = vec![0; count * 4096 * 2];
-        c.read_into("head.weight", (start * 4096 * 2) as u64, &mut raw)?;
-        logits.extend(layer::op(9, &hidden, &[], &raw, &[], &[], 1, count, 4096)?);
+    let native_head = c.native("head.weight", 2 * 1024 * 1024 * 1024)?;
+    let mut logits = vec![0.; rows * 129280];
+    for start in (0..129280).step_by(8192) {
+        let count = 8192.min(129280 - start);
+        let raw = &native_head[start * 4096 * 2..(start + count) * 4096 * 2];
+        let chunk = layer::op(9, &hidden, &[], raw, &[], &[], rows, count, 4096)?;
+        for r in 0..rows {
+            logits[r * 129280 + start..r * 129280 + start + count]
+                .copy_from_slice(&chunk[r * count..(r + 1) * count]);
+        }
     }
     Ok(logits)
 }
@@ -108,9 +119,24 @@ pub(crate) fn block(
     x: &[f32],
     state: &mut attention::State,
 ) -> Result<Vec<f32>> {
+    block_batch(c, l, &[token], x, state)
+}
+pub(crate) fn block_batch(
+    c: &Catalog,
+    l: usize,
+    tokens: &[u64],
+    x: &[f32],
+    state: &mut attention::State,
+) -> Result<Vec<f32>> {
+    let rows = tokens.len();
+    ensure!(
+        (1..=8).contains(&rows) && state.rows == rows && x.len() == rows * 16384,
+        "block batch shape"
+    );
     let w = HcWeights::load(c, l, "attn")?;
-    let normalized = hc::execute(&w, 1, x, &vec![0.; 4096])?.normalized;
+    let pre = hc::execute(&w, rows, x, &vec![0.; rows * 4096])?;
+    let normalized = &pre.normalized;
     let attended = attention::execute(c, l, &normalized, state)?;
-    let updated = hc::execute(&w, 1, x, &attended.output)?.output;
-    Ok(ffn::execute(c, l, &[token], &updated)?.output)
+    let updated = hc::apply(&pre, rows, x, &attended.output)?;
+    Ok(ffn::execute(c, l, tokens, &updated)?.output)
 }

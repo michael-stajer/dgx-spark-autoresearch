@@ -1,0 +1,7 @@
+{
+  "status": "pass",
+  "cases": 11,
+  "independent_checkpoint_encoding": true,
+  "model_inference": false,
+  "tools_qualified": false
+}

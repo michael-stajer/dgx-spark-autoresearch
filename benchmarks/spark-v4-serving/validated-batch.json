@@ -1,0 +1,71 @@
+{
+  "status": "pass",
+  "batches": [
+    1,
+    4,
+    8,
+    1,
+    4,
+    8
+  ],
+  "generated_tokens": 52,
+  "exact_broadcast_logits": 6722560,
+  "independent_bos_logits": 129280,
+  "trained_layers": 43,
+  "weights_loaded_once": true,
+  "elapsed_seconds": 128.71486558951437,
+  "binary_sha256": "19e9fd3a64c8b9b90363af918cc647076a3d8a40f509a788dcc0e97abeec097d",
+  "measurements": [
+    {
+      "rows": 1,
+      "elapsed_seconds": 3.576839553,
+      "prefill_to_first_token_seconds": 2.110976234,
+      "decode_intervals_seconds": [
+        1.46466151
+      ]
+    },
+    {
+      "rows": 4,
+      "elapsed_seconds": 3.327581926,
+      "prefill_to_first_token_seconds": 1.6722351039999999,
+      "decode_intervals_seconds": [
+        1.649298179
+      ]
+    },
+    {
+      "rows": 8,
+      "elapsed_seconds": 5.112470404,
+      "prefill_to_first_token_seconds": 2.6505579360000002,
+      "decode_intervals_seconds": [
+        2.4522128609999996
+      ]
+    },
+    {
+      "rows": 1,
+      "elapsed_seconds": 2.173130335,
+      "prefill_to_first_token_seconds": 1.102710721,
+      "decode_intervals_seconds": [
+        1.0692390690000002
+      ]
+    },
+    {
+      "rows": 4,
+      "elapsed_seconds": 3.207457605,
+      "prefill_to_first_token_seconds": 1.606764348,
+      "decode_intervals_seconds": [
+        1.595967076
+      ]
+    },
+    {
+      "rows": 8,
+      "elapsed_seconds": 4.87309545,
+      "prefill_to_first_token_seconds": 2.443361738,
+      "decode_intervals_seconds": [
+        2.4200240859999997
+      ]
+    }
+  ],
+  "sustained_throughput": false,
+  "quality_qualification": false,
+  "http_serving": false
+}

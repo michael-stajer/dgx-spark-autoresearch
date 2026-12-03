@@ -1,6 +1,7 @@
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
+#include <cuda_fp4.h>
 #include <cmath>
 #include <cstdint>
 #ifdef SPARK_RESIDENT_ENABLED
@@ -37,13 +38,10 @@ static void native_release(void* p) { cudaFree(p); }
 
 __device__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 __device__ float fp4(unsigned x) {
-    const float levels[8]={0,.5f,1,1.5f,2,3,4,6};
-    return (x&8)?-levels[x&7]:levels[x&7];
+    return __half2float(__nv_cvt_fp4_to_halfraw(static_cast<__nv_fp4_storage_t>(x),__NV_E2M1));
 }
 __device__ float fp8(unsigned x) {
-    int e=(x>>3)&15, m=x&7;
-    float y=e ? ldexpf(1.f+m*.125f,e-7) : ldexpf(float(m),-9);
-    return (x&128)?-y:y;
+    return __half2float(__nv_cvt_fp8_to_halfraw(static_cast<__nv_fp8_storage_t>(x),__NV_E4M3));
 }
 __global__ void activation(const float* gate,const float* up,const float* weight,float* out,int count,int width,float limit) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
@@ -289,6 +287,59 @@ __global__ void hc_kernel(const float* input,const float* branch,const float* we
         output[(r*4+k)*n+d]=bf(q[k]*bf(branch[r*n+d])+sum);
     }
 }
+__global__ void parallel_hc_kernel(const float* input,const float* branch,const float* weight,const float* scale,const float* base,const float* norm_weight,
+ float* pre,float* normalized,float* output,float* pw,float* post,float* comb,int n) {
+    int r=blockIdx.x, lane=threadIdx.x;
+    __shared__ float shared_inv, shared_mixes[24], shared_p[4],shared_q[4],shared_c[16];
+    const float eps=1e-6f;float squares=0,mixes[24],c[16],p[4],q[4];
+    if(lane==0){for(int j=0;j<4*n;j++){float x=bf(input[r*4*n+j]);squares+=x*x;}shared_inv=1.f/sqrtf(squares/float(4*n)+eps);}
+    __syncthreads();
+    float inv=shared_inv;
+    if(lane<24){float sum=0;for(int j=0;j<4*n;j++)sum+=bf(input[r*4*n+j])*weight[lane*4*n+j];shared_mixes[lane]=sum*inv;}
+    __syncthreads();
+    if(lane==0){for(int i=0;i<24;i++)mixes[i]=shared_mixes[i];
+    for(int j=0;j<4;j++){p[j]=stable_sigmoid(mixes[j]*scale[0]+base[j])+eps;q[j]=2.f*stable_sigmoid(mixes[4+j]*scale[1]+base[4+j]);pw[r*4+j]=p[j];post[r*4+j]=q[j];}
+    for(int j=0;j<16;j++)c[j]=mixes[8+j]*scale[2]+base[8+j];
+    for(int j=0;j<4;j++){
+        float maximum=-INFINITY;for(int k=0;k<4;k++)maximum=fmaxf(maximum,c[j*4+k]);
+        float sum=0;for(int k=0;k<4;k++){c[j*4+k]=hc_exp(c[j*4+k]-maximum);sum+=c[j*4+k];}
+        for(int k=0;k<4;k++)c[j*4+k]=c[j*4+k]/sum+eps;
+    }
+    for(int k=0;k<4;k++){float sum=0;for(int j=0;j<4;j++)sum+=c[j*4+k];for(int j=0;j<4;j++)c[j*4+k]/=sum+eps;}
+    for(int it=1;it<20;it++){
+        for(int j=0;j<4;j++){float sum=0;for(int k=0;k<4;k++)sum+=c[j*4+k];for(int k=0;k<4;k++)c[j*4+k]/=sum+eps;}
+        for(int k=0;k<4;k++){float sum=0;for(int j=0;j<4;j++)sum+=c[j*4+k];for(int j=0;j<4;j++)c[j*4+k]/=sum+eps;}
+    }
+    for(int i=0;i<16;i++)comb[r*16+i]=c[i];
+    for(int j=0;j<4;j++){shared_p[j]=p[j];shared_q[j]=q[j];}for(int j=0;j<16;j++)shared_c[j]=c[j];
+    }
+    __syncthreads();
+    for(int d=lane;d<n;d+=blockDim.x){float sum=0;for(int j=0;j<4;j++)sum+=shared_p[j]*bf(input[(r*4+j)*n+d]);pre[r*n+d]=bf(sum);}
+    __syncthreads();
+    if(lane==0){squares=0;for(int d=0;d<n;d++)squares+=pre[r*n+d]*pre[r*n+d];shared_inv=1.f/sqrtf(squares/float(n)+eps);}
+    __syncthreads();
+    inv=shared_inv;
+
+    for(int d=lane;d<n;d+=blockDim.x)normalized[r*n+d]=bf((pre[r*n+d]*inv)*bf(norm_weight[d]));
+    // Reference broadcasts residual[j] against comb[j,k] and reduces source axis j.
+    for(int k=0;k<4;k++)for(int d=lane;d<n;d+=blockDim.x){
+        float sum=0;for(int j=0;j<4;j++)sum+=shared_c[j*4+k]*bf(input[(r*4+j)*n+d]);
+        output[(r*4+k)*n+d]=bf(shared_q[k]*bf(branch[r*n+d])+sum);
+    }
+}
+__global__ void hc_apply(const float* input,const float* branch,const float* post,const float* comb,float* output,int n){
+ int r=blockIdx.x;for(int d=threadIdx.x;d<n;d+=blockDim.x)for(int k=0;k<4;k++){
+  float sum=0;for(int j=0;j<4;j++)sum+=comb[r*16+j*4+k]*bf(input[(r*4+j)*n+d]);
+  output[(r*4+k)*n+d]=bf(post[r*4+k]*bf(branch[r*n+d])+sum);
+ }
+}
+extern "C" int hc_apply_fixture(const float* input,const float* branch,const float* post,const float* comb,float* out,int rows,int n){
+ float *dx=nullptr,*db=nullptr,*dp=nullptr,*dc=nullptr,*dy=nullptr;cudaError_t err=cudaSuccess;
+ CHECK(cudaMalloc(&dx,rows*4*n*sizeof(float)));CHECK(cudaMalloc(&db,rows*n*sizeof(float)));CHECK(cudaMalloc(&dp,rows*4*sizeof(float)));CHECK(cudaMalloc(&dc,rows*16*sizeof(float)));CHECK(cudaMalloc(&dy,rows*4*n*sizeof(float)));
+ CHECK(cudaMemcpy(dx,input,rows*4*n*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(db,branch,rows*n*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dp,post,rows*4*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dc,comb,rows*16*sizeof(float),cudaMemcpyHostToDevice));
+ hc_apply<<<rows,128>>>(dx,db,dp,dc,dy,n);CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(out,dy,rows*4*n*sizeof(float),cudaMemcpyDeviceToHost));
+ cleanup:cudaFree(dx);cudaFree(db);cudaFree(dp);cudaFree(dc);cudaFree(dy);return int(err);
+}
 extern "C" int hc_fixture(const float* input,const float* branch,const float* weight,const float* scale,const float* base,const float* norm_weight,
  float* pre,float* normalized,float* output,float* pw,float* post,float* comb,int rows,int n) {
     int devices=0;cudaDeviceProp prop{};
@@ -303,7 +354,7 @@ extern "C" int hc_fixture(const float* input,const float* branch,const float* we
     CHECK(cudaMemcpy(dx,input,rows*4*n*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(db,branch,rows*n*sizeof(float),cudaMemcpyHostToDevice));
     CHECK(cudaMemcpy(dw,weight,24*4*n*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(ds,scale,3*sizeof(float),cudaMemcpyHostToDevice));
     CHECK(cudaMemcpy(dbase,base,24*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dn,norm_weight,n*sizeof(float),cudaMemcpyHostToDevice));
-    hc_kernel<<<rows,1>>>(dx,db,dw,ds,dbase,dn,dp,dnormalized,dy,dpw,dpost,dc,n);
+    parallel_hc_kernel<<<rows,128>>>(dx,db,dw,ds,dbase,dn,dp,dnormalized,dy,dpw,dpost,dc,n);
     CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());
     CHECK(cudaMemcpy(pre,dp,rows*n*sizeof(float),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(normalized,dnormalized,rows*n*sizeof(float),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(output,dy,rows*4*n*sizeof(float),cudaMemcpyDeviceToHost));
     CHECK(cudaMemcpy(pw,dpw,rows*4*sizeof(float),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(post,dpost,rows*4*sizeof(float),cudaMemcpyDeviceToHost));CHECK(cudaMemcpy(comb,dc,rows*16*sizeof(float),cudaMemcpyDeviceToHost));
@@ -514,4 +565,16 @@ extern "C" int index_scores_fixture(const float* q,const float* kv,const float* 
  index_scores<<<(rows*slots+127)/128,128>>>(dq,dk,dw,dy,rows,heads,slots);
  CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(out,dy,rows*slots*sizeof(float),cudaMemcpyDeviceToHost));
 cleanup:cudaFree(dq);cudaFree(dk);cudaFree(dw);cudaFree(dy);return int(err);
+}
+
+// Exhaustive native format conversion check. NaN encodings remain rejected as weights.
+__global__ void native_conversion_codes(float* out) {
+ int i=threadIdx.x;if(i<256)out[i]=fp8(i);if(i<16)out[256+i]=fp4(i);
+}
+extern "C" int native_conversion_fixture(float* out) {
+ float* values=nullptr;cudaError_t err=cudaSuccess;
+ CHECK(cudaMalloc(&values,272*sizeof(float)));
+ native_conversion_codes<<<1,256>>>(values);CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());
+ CHECK(cudaMemcpy(out,values,272*sizeof(float),cudaMemcpyDeviceToHost));
+cleanup:cudaFree(values);return int(err);
 }

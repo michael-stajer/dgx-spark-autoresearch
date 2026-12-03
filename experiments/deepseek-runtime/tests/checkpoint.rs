@@ -275,3 +275,21 @@ fn managed_snapshot_borrows_survive_source_removal_and_failure() {
     assert!(spark_v4_runtime::resident::NativeBytes::load(6, |sink| sink(0, &[0; 5])).is_err());
     assert!(spark_v4_runtime::resident::NativeBytes::load(6, |sink| sink(0, &[0; 7])).is_err());
 }
+
+#[test]
+fn native_format_checks_keep_fp4_and_reject_every_nan_encoding() {
+    use spark_v4_runtime::checkpoint::{Dtype, validate_native_format};
+    for code in 0..=255u8 {
+        assert_eq!(
+            validate_native_format(Dtype::Fp8, &[code]).is_ok(),
+            code & 127 != 127
+        );
+        assert_eq!(
+            validate_native_format(Dtype::E8m0, &[code]).is_ok(),
+            code != 255
+        );
+        assert!(validate_native_format(Dtype::I8, &[code]).is_ok());
+    }
+    let f = Fixture::simple();
+    assert!(!f.open().unwrap().format_validated("a"));
+}

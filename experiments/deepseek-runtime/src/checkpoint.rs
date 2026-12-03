@@ -210,6 +210,18 @@ impl Catalog {
             resident: BTreeMap::new(),
         })
     }
+    /// Only completely loaded, immutable native snapshots skip repeated format scans.
+    pub fn format_validated(&self, key: &str) -> bool {
+        #[cfg(feature = "cuda")]
+        {
+            return self.resident.contains_key(key);
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = key;
+            false
+        }
+    }
     /// Borrow resident native bytes without duplicating CPU/GPU weight storage.
     pub fn native(&self, key: &str, cap: u64) -> Result<std::borrow::Cow<'_, [u8]>> {
         let t = self.tensors.get(key).context("tensor absent")?;
@@ -280,7 +292,10 @@ impl Catalog {
                 "resident preload exhausted reserve"
             );
             let native = crate::resident::NativeBytes::load(n as usize, |sink| {
-                self.stream(key, &mut buffer, sink)
+                self.stream(key, &mut buffer, |offset, chunk| {
+                    validate_native_format(self.tensors[key].dtype, chunk)?;
+                    sink(offset, chunk)
+                })
             })?;
             loaded.insert(key.clone(), native);
             if i % 512 == 0 {
@@ -424,4 +439,14 @@ pub fn stage_owns(key: &str, start: usize, end: usize) -> Result<bool> {
                 "hc_head_scale",
             ]
             .contains(&key)))
+}
+
+/// Byte-local checks are safe at arbitrary streaming chunk boundaries.
+pub fn validate_native_format(dtype: Dtype, bytes: &[u8]) -> Result<()> {
+    match dtype {
+        Dtype::Fp8 => ensure!(bytes.iter().all(|b| b & 127 != 127), "NaN FP8 weight"),
+        Dtype::E8m0 => ensure!(bytes.iter().all(|b| *b != 255), "NaN E8M0 scale"),
+        _ => {}
+    }
+    Ok(())
 }

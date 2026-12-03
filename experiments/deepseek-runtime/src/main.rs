@@ -9,6 +9,50 @@ fn main() -> Result<()> {
     );
     #[allow(unused_mut)]
     let mut c = Catalog::open(std::path::Path::new(&args[2]))?;
+    if args[1] == "tokenizer-check" {
+        use std::io::{self, Read};
+        let tokenizer =
+            tokenizers::Tokenizer::from_file(std::path::Path::new(&args[2]).join("tokenizer.json"))
+                .map_err(|e| anyhow::anyhow!("tokenizer load:{e}"))?;
+        let mut raw = String::new();
+        io::stdin().take(65537).read_to_string(&mut raw)?;
+        ensure!(raw.len() <= 65536, "tokenizer fixture cap");
+        let strings: Vec<String> = serde_json::from_str(&raw)?;
+        ensure!(
+            strings.len() <= 128 && strings.iter().all(|s| s.len() <= 32768),
+            "tokenizer fixture shape"
+        );
+        let rows = strings
+            .iter()
+            .map(|s| {
+                tokenizer
+                    .encode(s.as_str(), false)
+                    .map(|e| e.get_ids().to_vec())
+                    .map_err(|e| anyhow::anyhow!("tokenize:{e}"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        println!("{}", serde_json::to_string(&rows)?);
+        return Ok(());
+    }
+    #[cfg(feature = "cuda")]
+    if args[1] == "serve-http" {
+        ensure!(args.len() == 5, "serve-http ROOT HOST PEER_BINARY");
+        return spark_v4_runtime::http::serve(&args[2], &args[3], &args[4]);
+    }
+    #[cfg(feature = "cuda")]
+    if args[1] == "render-chat" {
+        use std::io::Read;
+        let mut input = String::new();
+        std::io::stdin().take(65537).read_to_string(&mut input)?;
+        ensure!(input.len() <= 65536, "render input cap");
+        println!(
+            "{}",
+            serde_json::to_string(&spark_v4_runtime::http::render_text_chat(
+                serde_json::from_str(&input)?
+            )?)?
+        );
+        return Ok(());
+    }
     #[cfg(feature = "cuda")]
     if args[1] == "hc-step" {
         use std::io::{self, BufRead, Write};
@@ -115,13 +159,13 @@ fn main() -> Result<()> {
         loop {
             let mut line = String::new();
             Read::by_ref(&mut input)
-                .take(1024 * 1024 + 1)
+                .take(8 * 1024 * 1024 + 1)
                 .read_line(&mut line)?;
             if line.is_empty() {
                 break;
             }
             ensure!(
-                line.len() <= 1024 * 1024 && line.ends_with('\n'),
+                line.len() <= 8 * 1024 * 1024 && line.ends_with('\n'),
                 "oversized or truncated stage request"
             );
             let value: serde_json::Value = serde_json::from_str(&line)?;
@@ -130,9 +174,11 @@ fn main() -> Result<()> {
                 #[serde(deny_unknown_fields)]
                 struct Reset {
                     reset_sequence: u64,
+                    #[serde(default)]
+                    rows: Option<usize>,
                 }
                 let reset: Reset = serde_json::from_value(value)?;
-                stage.reset(reset.reset_sequence)?;
+                stage.reset_batch(reset.reset_sequence, reset.rows.unwrap_or(1))?;
                 println!(
                     "{}",
                     serde_json::json!({"reset_sequence":reset.reset_sequence})
@@ -151,7 +197,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     #[cfg(feature = "cuda")]
-    if args[1] == "serve-linked-tokens" {
+    if args[1] == "serve-linked-tokens" || args[1] == "serve-linked-batch" {
         use std::io::{self, BufRead, Read, Write};
         ensure!(args.len() == 5, "serve-linked-tokens ROOT HOST PEER_BINARY");
         Backbone::inspect(&c)?;
@@ -168,14 +214,25 @@ fn main() -> Result<()> {
                 line.len() <= 65536 && line.ends_with('\n'),
                 "resident request framing"
             );
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Request {
-                prompt_tokens: Vec<u64>,
-                steps: usize,
+            if args[1] == "serve-linked-batch" {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Request {
+                    prompts: Vec<Vec<u64>>,
+                    steps: usize,
+                }
+                let req: Request = serde_json::from_str(&line)?;
+                println!("{}", session.generate_batch(&req.prompts, req.steps)?);
+            } else {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Request {
+                    prompt_tokens: Vec<u64>,
+                    steps: usize,
+                }
+                let req: Request = serde_json::from_str(&line)?;
+                println!("{}", session.generate(&req.prompt_tokens, req.steps)?);
             }
-            let req: Request = serde_json::from_str(&line)?;
-            println!("{}", session.generate(&req.prompt_tokens, req.steps)?);
             io::stdout().flush()?;
         }
         session.finish()?;
