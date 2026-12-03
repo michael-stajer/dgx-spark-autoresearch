@@ -1,0 +1,39 @@
+{
+  "status": "pass",
+  "cases": 2,
+  "compared_values": 18432,
+  "nonidentical_values": 0,
+  "layer": 0,
+  "groups": [
+    0,
+    7
+  ],
+  "local_heads": 8,
+  "head_dim": 512,
+  "output_rank": 1024,
+  "hidden_size": 4096,
+  "tensor_sha256": [
+    {
+      "a": "83d0486c13c49d5e0ba29da30c52a7f93070d066a8b4fc92de90be6ef792c16e",
+      "sa": "9238fba3734bdec6cab1f923ecacb56c148fe94fe58f2b8e70b53b248bf207df",
+      "b": "4114cbbdec26140f64924357a648a2f869801607ab211af79b5a0e556faa53c9",
+      "sb": "3bdf18234d6e6ad3e36f78c39bab3315c9fcbdc8e908062059c5324ee5dbcffb"
+    },
+    {
+      "a": "853215b77715d87338eba229db39db37ba31a5c5e174a967b31e429b6a0bc234",
+      "sa": "f2610d31a74b3998bc519b8822aead306e90adeb02cce63d000325598b167590",
+      "b": "2678e9d96b278a13df0f9511e7d10a0f3e960cf8a99171b7ad5e08261dc83d11",
+      "sb": "1f163b939e10b0d53e496fe0af83a55699bc3ca80131d157bdd587e60c2f64f5"
+    }
+  ],
+  "binary_sha256": "4920f43d7c03d3be71eaffdc3cb22019eaa3a12866425f560346a47cbf1bbdbb",
+  "reference_sha256": "6e8060356797a4903ef281d363c35ce2a05d0c0e68d94bf44319b277655df1da",
+  "prepared_sha256": "458b4d96ef8ef867d339ceb44a2759a92d8de788c428b85e6eb682e4fd3c45ea",
+  "actual_checkpoint_weights": true,
+  "inputs": "synthetic attended values and supplied position129 frequencies",
+  "full_attention": false,
+  "distributed_reduction": false,
+  "full_model": false,
+  "framework_parity": false,
+  "throughput_claim": false
+}

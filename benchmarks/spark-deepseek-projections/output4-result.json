@@ -1,0 +1,15 @@
+{
+  "status": "pass",
+  "cases": 1,
+  "compared_values": 135680,
+  "nonidentical_values": 0,
+  "invalid_inputs": 26,
+  "manifest_sha256": "94ebc262613bd8617e7d7c8376d172772fc5bd8cf79900026981de4266fa3ec7",
+  "reference_sha256": "fd2607e207d6483e3b9776210e3d4d88187e5fbd9a0515873baae64afc38f818",
+  "binary_sha256": "4920f43d7c03d3be71eaffdc3cb22019eaa3a12866425f560346a47cbf1bbdbb",
+  "complete_model": false,
+  "compression": false,
+  "supplied_frequencies": true,
+  "framework_parity": false,
+  "throughput_claim": false
+}

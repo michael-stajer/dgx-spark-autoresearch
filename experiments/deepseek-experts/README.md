@@ -281,3 +281,53 @@ Neither scalar-oracle agreement nor reference-kernel head splitting establishes 
 Provide a read-only checkpoint kernel path and the protected prepared directory.
 The installed image requires an executable temporary directory for TileLang's compiled shared libraries.
 Keep the original checkpoint and production containers unchanged.
+
+
+## Learned multi-head circular decode and grouped output
+
+Mode18 composes FP8 low-rank query projections, learned RMSNorm, per-head normalization,
+RoPE, learned KV projection/normalization, non-RoPE FP8 QAT, circular window attention,
+inverse RoPE and grouped output projections. It supports single-step uncompressed decode.
+RoPE frequencies are supplied. Hidden/query/output ranks are bounded multiples of128.
+Head dimensions are128 or512, with1..64 heads divided into1..8 output groups.
+The fixture remains allocation-heavy and transfers intermediate arrays through host memory.
+It is not an efficient serving engine, a trained language model or a throughput result.
+Compressed attention remains in the separate reduced fixtures. Mode18 requires ratio0.
+
+Mode19 tests inverse RoPE and the grouped BF16/FP8 output path separately.
+The installed checkpoint stores `wo_a` as FP8; the checkpoint reference dequantizes it to BF16.
+`--output-group-checkpoint ROOT LAYER GROUP` reads one real group and its matching output columns.
+The bounded reader validates whole-tensor metadata, then reads only selected rows/columns.
+Every selected region retains the16MiB cap. Paths, offsets, dtypes and architecture checks remain enforced.
+The result is a local group partial with BF16 rounding. It is not a tensor-parallel all-reduce.
+Summing independently rounded groups does not establish equivalence to a complete rank projection.
+
+Validation includes21 synthetic cases/3,432,832 exact values and two real layer0 groups/18,432 exact values.
+The learned path covers rows1/4/8 and circular rollover; six cases use eight heads of512 features.
+Output-only tests use64 heads of512 features/eight groups with reduced output ranks and hidden size.
+They do not exercise complete production geometry. The real cases use groups0 and7, each with
+8x512 attention inputs, rank1024 and4096 output features. Their attended inputs and frequencies are synthetic.
+All13 CPU loader/cache tests and64 attention/cache/local-generation regressions pass.
+Six deliberate weight/group-layout mutations change independently prepared outputs.
+The C++ projection oracle agrees with existing scalar Python FP8/BF16 references in small cross-checks.
+Keep CPU preparation outside GPU trial locks and freeze all imports, oracle binaries and data.
+
+```sh
+c++ -O2 -ffp-contract=off -std=c++17 projection_oracle.cpp -o /protected/projection-oracle
+python3 projections_reference.py --prepare /protected/projections /protected/projection-oracle /protected/attention-oracle
+python3 projections_reference.py --evaluate BINARY receipt.json /protected/projections 12:14
+python3 real_output_reference.py --prepare CHECKPOINT /protected/real.json /protected/projection-oracle
+python3 real_output_reference.py --evaluate BINARY CHECKPOINT /protected/real.json receipt.json
+```
+
+### First-call framework discrepancy remains unresolved
+
+The installed checkpoint's unmodified TileLang FP8 GEMM returns different outputs on its first call
+in a fresh diagnostic process. Repeated and isolated calls on identical inputs match the independent reference exactly.
+Explicit synchronization does not remove the first-call failure. Reversing group order moves it to the other group.
+BF16 de-rotation/grouped projection and activation quantization codes/scales match exactly.
+The root cause is unknown. Preserve initial, synchronized and reverse-order receipts; exact cold-call parity is unqualified.
+No tolerance was relaxed and this diagnostic does not establish a production vLLM defect.
+The earlier sparse-attention rounding and tied-indexer-ID gaps remain open.
+Full checkpoint inference, compressed integration, native positional frequencies, distributed reduction,
+API/research quality and matched performance still need qualification before a production switch.

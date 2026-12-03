@@ -6,6 +6,7 @@ mod hc;
 mod indexer;
 mod layer;
 mod moe;
+mod projections;
 mod tiny;
 mod worker;
 use anyhow::{Result, ensure};
@@ -79,7 +80,7 @@ fn bytes(v: &Value, n: usize) -> Result<Vec<u8>> {
         .collect()
 }
 fn run(v: Value) -> Result<Value> {
-    let mode = size(&v, "mode", 0, 17)?;
+    let mode = size(&v, "mode", 0, 19)?;
     let rows = size(&v, "rows", 1, 8)?;
     let n = size(&v, "n", 1, 4096)?;
     let mem = std::fs::read_to_string("/proc/meminfo")?;
@@ -96,6 +97,12 @@ fn run(v: Value) -> Result<Value> {
         std::env::var_os("CUDA_DEVICE_MODALITY").is_none(),
         "unset CUDA_DEVICE_MODALITY"
     );
+    if mode == 18 {
+        return projections::run(&v, rows, n);
+    }
+    if mode == 19 {
+        return projections::output(&v, rows, n);
+    }
     if mode == 17 {
         return circular::run(&v, rows, n);
     }
@@ -279,10 +286,19 @@ fn main() -> Result<()> {
             )?),
             16,
         )
+    } else if args.len() == 5 && args[1] == "--output-group-checkpoint" {
+        (
+            Some(checkpoint::output_group(
+                std::path::Path::new(&args[2]),
+                args[3].parse()?,
+                args[4].parse()?,
+            )?),
+            19,
+        )
     } else {
         ensure!(
             args.len() == 1,
-            "use --compressor-checkpoint or --indexer-checkpoint ROOT LAYER"
+            "use --compressor-checkpoint/--indexer-checkpoint ROOT LAYER or --output-group-checkpoint ROOT LAYER GROUP"
         );
         (None, 0)
     };

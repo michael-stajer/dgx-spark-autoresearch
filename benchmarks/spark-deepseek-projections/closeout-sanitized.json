@@ -1,0 +1,72 @@
+{
+  "status": "pass",
+  "scope": "independent CPU correctness and production protection; framework cold-call parity is not passed",
+  "new_cases": 23,
+  "new_compared_values": 3451264,
+  "regression_cases": 64,
+  "regression_compared_values": 2344130,
+  "cpu_tests": 13,
+  "mutation_checks": 6,
+  "small_scalar_oracle_crosschecks": 4,
+  "binary_sha256": "4920f43d7c03d3be71eaffdc3cb22019eaa3a12866425f560346a47cbf1bbdbb",
+  "successful_guarded_phases": 15,
+  "head_samples": 459,
+  "peer_samples": 74,
+  "min_available_kib": 18676740,
+  "min_peer_available_kib": 25079032,
+  "max_health_seconds": 0.0025344062596559525,
+  "production_api_checks": [
+    "health",
+    "models",
+    "chat",
+    "stream",
+    "tool_call",
+    "tool_result_continuation",
+    "responses",
+    "background_response_polling",
+    "queue"
+  ],
+  "production_fingerprints_unchanged": true,
+  "controller_manifest": "pass",
+  "experimental_ports_closed": [
+    18080,
+    18082
+  ],
+  "framework_container_removed": true,
+  "production_offline": false,
+  "framework_exact_parity": false,
+  "framework_probes": [
+    {
+      "probe": "initial",
+      "values": 26624,
+      "nonidentical": 3817,
+      "case_groups": [
+        0,
+        7
+      ]
+    },
+    {
+      "probe": "sync",
+      "values": 26624,
+      "nonidentical": 3081,
+      "case_groups": [
+        0,
+        7
+      ]
+    },
+    {
+      "probe": "reverse",
+      "values": 26624,
+      "nonidentical": 2976,
+      "case_groups": [
+        7,
+        0
+      ]
+    }
+  ],
+  "first_call_root_cause": "unresolved",
+  "two_host_execution_rerun": false,
+  "full_model": false,
+  "full_context": false,
+  "throughput_claim": false
+}
