@@ -23,8 +23,8 @@ pub fn run(v: &Value, rows: usize, dim: usize) -> Result<Value> {
         "attention dims64/128/512 only"
     );
     let heads = size(v, "heads", 1, 64)?;
-    let slots = size(v, "slots", 1, 256)?;
-    let top = size(v, "top", 1, 192)?;
+    let slots = size(v, "slots", 1, 4096)?;
+    let top = size(v, "top", 1, 4096)?;
     let q = floats(&v["q"], rows * heads * dim)?;
     let kv = floats(&v["kv"], rows * slots * dim)?;
     let sink = floats(&v["sink"], heads)?;

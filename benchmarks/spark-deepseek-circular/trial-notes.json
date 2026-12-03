@@ -1,0 +1,17 @@
+{
+  "optimization_candidates": 0,
+  "throughput_claim": false,
+  "production_offline": false,
+  "maintenance_authorization_used": false,
+  "framework_qualification": "59 unequal BF16 values remain; active vLLM backend not qualified",
+  "framework_failed_attempts": [
+    {
+      "reason": "TileLang shared object could not execute from the probe tmpfs",
+      "action": "new isolated probe used executable tmpfs; no production change"
+    },
+    {
+      "reason": "unsplit64-head checkpoint kernel requests141312 shared bytes and fails on GB10",
+      "action": "separate16-head diagnostic; unsplit launch remains unqualified"
+    }
+  ]
+}

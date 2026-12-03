@@ -1,0 +1,28 @@
+{
+  "status": "pass",
+  "cases": 30,
+  "compared_values": 2121520,
+  "nonidentical_values": 0,
+  "invalid_inputs": 10,
+  "mutation_checks": 3,
+  "ratio": 4,
+  "rows": [
+    1,
+    4,
+    8
+  ],
+  "window": 128,
+  "indexer_heads": [
+    1,
+    4
+  ],
+  "index_topk": 2,
+  "continuity_tokens": 9,
+  "comparison": "exact complete reduced attention output, both compression states/caches and learned indexer intermediates/IDs",
+  "reference_sha256": "468e26814f6ddd88920ef8e0f01f715c69ca3fdab62a89986a74eda268981ccc",
+  "prepared_sha256": "205c62d5da6dc1b9bbce85aad4362c94bb72068af34c125d9727e090b5f7c950",
+  "binary_sha256": "b8cac93a80133477509d7b4e51bc463c0b0886696a74f7df49a813a79cf94aa0",
+  "full_model": false,
+  "real_checkpoint": false,
+  "cache_layout": "chronological; circular production conversion remains unqualified"
+}

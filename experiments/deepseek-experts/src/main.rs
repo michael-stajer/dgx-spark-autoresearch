@@ -1,5 +1,6 @@
 mod attention;
 mod checkpoint;
+mod circular;
 mod compressor;
 mod hc;
 mod indexer;
@@ -78,7 +79,7 @@ fn bytes(v: &Value, n: usize) -> Result<Vec<u8>> {
         .collect()
 }
 fn run(v: Value) -> Result<Value> {
-    let mode = size(&v, "mode", 0, 16)?;
+    let mode = size(&v, "mode", 0, 17)?;
     let rows = size(&v, "rows", 1, 8)?;
     let n = size(&v, "n", 1, 4096)?;
     let mem = std::fs::read_to_string("/proc/meminfo")?;
@@ -95,6 +96,9 @@ fn run(v: Value) -> Result<Value> {
         std::env::var_os("CUDA_DEVICE_MODALITY").is_none(),
         "unset CUDA_DEVICE_MODALITY"
     );
+    if mode == 17 {
+        return circular::run(&v, rows, n);
+    }
     if mode == 16 {
         return indexer::learned(&v, rows, n);
     }
