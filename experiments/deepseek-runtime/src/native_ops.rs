@@ -30,7 +30,11 @@ pub fn op(
         "invalid native operation dimensions"
     );
     let inputs = rows
-        .checked_mul(if [0, 1, 6].contains(&mode) { k } else { n })
+        .checked_mul(if [0, 1, 6, 9, 10].contains(&mode) {
+            k
+        } else {
+            n
+        })
         .ok_or_else(|| anyhow::anyhow!("native size overflow"))?;
     ensure!(
         x.len() == inputs && x.iter().all(|v| v.is_finite()),
@@ -44,6 +48,18 @@ pub fn op(
                 && codes.len() == n * k
                 && scales.len() == n * k / 16384,
             "FP8 matrix/scale shape"
+        ),
+        9 => ensure!(
+            k > 0 && codes.len() == n * k * 2,
+            "native BF16 weight shape"
+        ),
+        10 => ensure!(
+            n % 128 == 0
+                && k > 0
+                && k % 128 == 0
+                && codes.len() == n * k
+                && scales.len() == n * k / 16384,
+            "native FP8 BF16 weight shape"
         ),
         1 | 6 => ensure!(
             k > 0 && w.len() == n * k && w.iter().all(|v| v.is_finite()),

@@ -10,6 +10,7 @@ fn main() {
         Command::new("/usr/local/cuda/bin/nvcc")
             .args([
                 "-arch=sm_121",
+                "-DSPARK_RESIDENT_ENABLED",
                 "-O3",
                 "--fmad=false",
                 "-std=c++17",

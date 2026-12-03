@@ -23,15 +23,15 @@ unsafe extern "C" {
         scale: f32,
     ) -> i32;
 }
-fn native(c: &Catalog, key: &str, d: Dtype, shape: &[u64]) -> Result<Vec<u8>> {
+fn native<'a>(
+    c: &'a Catalog,
+    key: &str,
+    d: Dtype,
+    shape: &[u64],
+) -> Result<std::borrow::Cow<'a, [u8]>> {
     let t = c.require(key, d, shape)?;
     ensure!(t.bytes <= 64 * 1024 * 1024, "native matrix cap64MiB");
-    let mut out = vec![0; t.bytes as usize];
-    let mut buf = vec![0; crate::checkpoint::CHUNK_CAP.min(t.bytes as usize)];
-    c.stream(key, &mut buf, |offset, b| {
-        out[offset as usize..offset as usize + b.len()].copy_from_slice(b);
-        Ok(())
-    })?;
+    let out = c.native(key, 64 * 1024 * 1024)?;
     if d == Dtype::Fp8 {
         ensure!(out.iter().all(|b| b & 127 != 127), "NaN FP8 weight");
     }
@@ -58,7 +58,7 @@ fn norm(c: &Catalog, p: &str, x: &[f32], rows: usize, n: usize) -> Result<Vec<f3
 fn parameters(c: &Catalog, p: &str, ratio: usize, dim: usize, rotate: bool) -> Result<Value> {
     let width = dim * if ratio == 4 { 2 } else { 1 };
     Ok(
-        json!({"ratio":ratio,"rotate":rotate,"ape":floating(c,&format!("{p}.ape"),Dtype::F32,&[ratio as u64,width as u64])?,"norm":floating(c,&format!("{p}.norm.weight"),Dtype::BF16,&[dim as u64])?,"wkv":floating(c,&format!("{p}.wkv.weight"),Dtype::BF16,&[width as u64,4096])?,"wgate":floating(c,&format!("{p}.wgate.weight"),Dtype::BF16,&[width as u64,4096])?}),
+        json!({"ratio":ratio,"rotate":rotate,"ape":floating(c,&format!("{p}.ape"),Dtype::F32,&[ratio as u64,width as u64])?,"norm":floating(c,&format!("{p}.norm.weight"),Dtype::BF16,&[dim as u64])?,"typed_native_projections":true}),
     )
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -124,10 +124,18 @@ fn compress(
     v["state_score"] = state["state_score"].clone();
     v["position"] = json!(pos);
     v["seq"] = json!(1);
-    v["input_dim"] = json!(4096);
-    v["input"] = json!(x);
+    let width = dim * if ratio == 4 { 2 } else { 1 };
+    let matrix = |name: &str| -> Result<Vec<f32>> {
+        let key = format!("{p}.{name}.weight");
+        c.require(&key, Dtype::BF16, &[width as u64, 4096])?;
+        let weight = c.native(&key, 8 * 1024 * 1024)?;
+        layer::op(9, x, &[], &weight, &[], &[], rows, width, 4096)
+    };
+    v["projected_kv"] = json!(matrix("wkv")?);
+    v["projected_score"] = json!(matrix("wgate")?);
     v["frequencies"] = json!(freq);
-    let mut out = compressor::run(&v, rows, dim, true).with_context(||format!("trained compressor{p},position{pos},maximum input magnitude{}",x.iter().map(|a|a.abs()).fold(0f32,f32::max)))?;
+    let mut out = compressor::run(&v, rows, dim, false)
+        .with_context(|| format!("trained compressor{p},position{pos}"))?;
     let cache = crate::floats(
         &out["cache"],
         rows * ((pos + 1) / ratio - pos / ratio) * dim,
@@ -236,8 +244,19 @@ pub fn execute(c: &Catalog, layer: usize, x: &[f32], s: &mut State) -> Result<At
         }
         if after > 0 {
             let ip = format!("{p}.indexer");
-            let req = json!({"heads":64,"rank":1024,"index_topk":512,"input":x,"qr":qr,"frequencies":freq,"slots":after,"top":after.min(512),"offset":0,"visible":vec![after;rows],"kv":next.index_cache,"wqb":{"weight":native(c,&format!("{ip}.wq_b.weight"),Dtype::Fp8,&[8192,1024])?,"scale":native(c,&format!("{ip}.wq_b.scale"),Dtype::E8m0,&[64,8])?},"weights_proj":floating(c,&format!("{ip}.weights_proj.weight"),Dtype::BF16,&[64,4096])?});
-            let out = indexer::learned(&req, rows, 4096)?;
+            let query = fp8(c, &format!("{ip}.wq_b"), &qr, rows, 8192, 1024)?;
+            let rope = layer::op(4, &query, &[], &[], &[], &freq, rows * 64, 128, 0)?;
+            let weights = floating(
+                c,
+                &format!("{ip}.weights_proj.weight"),
+                Dtype::BF16,
+                &[64, 4096],
+            )?;
+            let projected = layer::op(1, x, &weights, &[], &[], &[], rows, 64, 4096)?;
+            let scale = (128f64).sqrt().recip() * (64f64).sqrt().recip();
+            let scaled = layer::op(8, &projected, &[], &[], &[], &[scale as f32], rows, 64, 0)?;
+            let req = json!({"heads":64,"input":rope,"scaled_weights":scaled,"slots":after,"top":after.min(512),"offset":0,"visible":vec![after;rows],"kv":next.index_cache});
+            let out = indexer::run(&req, rows, 128, true)?;
             let ids = out["indices"].as_array().context("indexer IDs missing")?;
             for r in 0..rows {
                 for id in &ids[r * after..(r + 1) * after] {
@@ -293,30 +312,21 @@ pub fn execute(c: &Catalog, layer: usize, x: &[f32], s: &mut State) -> Result<At
     let scales = native(c, &format!("{p}.wo_a.scale"), Dtype::E8m0, &[64, 32])?;
     let mut grouped = vec![0.; rows * 8192];
     for group in 0..8 {
-        let mut w = Vec::with_capacity(1024 * 4096);
-        for i in 0..1024 * 4096 {
-            let index = group * 1024 * 4096 + i;
-            let code = woa[index];
-            let e = (code >> 3) & 15;
-            let frac = (code & 7) as f32;
-            let value = if e == 0 {
-                frac * 2f32.powi(-9)
-            } else {
-                (1. + frac / 8.) * 2f32.powi(e as i32 - 7)
-            };
-            let scale =
-                2f32.powi(scales[(index / 4096 / 128) * 32 + (index % 4096 / 128)] as i32 - 127);
-            let value = value * scale * if code & 128 == 0 { 1. } else { -1. };
-            let bits = value.to_bits();
-            w.push(f32::from_bits(
-                bits.wrapping_add(0x7fff + ((bits >> 16) & 1)) & 0xffff0000,
-            ));
-        }
         let mut local = Vec::new();
         for r in 0..rows {
             local.extend_from_slice(&derotated[(r * 8 + group) * 4096..(r * 8 + group + 1) * 4096]);
         }
-        let y = layer::op(1, &local, &w, &[], &[], &[], rows, 1024, 4096)?;
+        let y = layer::op(
+            10,
+            &local,
+            &[],
+            &woa[group * 1024 * 4096..(group + 1) * 1024 * 4096],
+            &scales[group * 8 * 32..(group + 1) * 8 * 32],
+            &[],
+            rows,
+            1024,
+            4096,
+        )?;
         for r in 0..rows {
             grouped[r * 8192 + group * 1024..r * 8192 + (group + 1) * 1024]
                 .copy_from_slice(&y[r * 1024..(r + 1) * 1024]);

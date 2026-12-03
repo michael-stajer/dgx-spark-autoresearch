@@ -81,6 +81,8 @@ pub struct Catalog {
     pub config: Value,
     pub tensors: BTreeMap<String, Tensor>,
     pub shard_count: usize,
+    #[cfg(feature = "cuda")]
+    resident: BTreeMap<String, crate::resident::NativeBytes>,
 }
 fn small_json(path: &Path) -> Result<Value> {
     let mut file = File::open(path)?;
@@ -204,7 +206,89 @@ impl Catalog {
             config,
             tensors,
             shard_count: names.len(),
+            #[cfg(feature = "cuda")]
+            resident: BTreeMap::new(),
         })
+    }
+    /// Borrow resident native bytes without duplicating CPU/GPU weight storage.
+    pub fn native(&self, key: &str, cap: u64) -> Result<std::borrow::Cow<'_, [u8]>> {
+        let t = self.tensors.get(key).context("tensor absent")?;
+        ensure!(t.bytes <= cap, "native tensor exceeds caller cap");
+        #[cfg(feature = "cuda")]
+        if let Some(bytes) = self.resident.get(key) {
+            return Ok(std::borrow::Cow::Borrowed(bytes.as_slice()));
+        }
+        let mut out = vec![0; usize::try_from(t.bytes)?];
+        self.stream(key, &mut vec![0; CHUNK_CAP.min(out.len())], |offset, b| {
+            out[offset as usize..offset as usize + b.len()].copy_from_slice(b);
+            Ok(())
+        })?;
+        Ok(std::borrow::Cow::Owned(out))
+    }
+    #[cfg(feature = "cuda")]
+    pub fn pin_stage(
+        &mut self,
+        start: usize,
+        end: usize,
+        budget: u64,
+        reserve: u64,
+    ) -> Result<(usize, u64)> {
+        ensure!(self.resident.is_empty(), "resident stage already loaded");
+        let keys = self
+            .tensors
+            .keys()
+            .filter_map(|key| match stage_owns(key, start, end) {
+                Ok(true) => Some(Ok(key.clone())),
+                Ok(false) => None,
+                Err(e) => Some(Err(e)),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let bytes = keys.iter().try_fold(0u64, |a, k| {
+            a.checked_add(self.tensors[k].bytes)
+                .context("resident size overflow")
+        })?;
+        ensure!(
+            bytes > 0 && bytes <= budget && reserve >= 1024 * 1024 * 1024,
+            "resident budget/reserve invalid"
+        );
+        let available = || -> Result<u64> {
+            let data = std::fs::read_to_string("/proc/meminfo")?;
+            Ok(data
+                .lines()
+                .find_map(|l| l.strip_prefix("MemAvailable:"))
+                .context("memory status absent")?
+                .split_whitespace()
+                .next()
+                .context("memory count absent")?
+                .parse::<u64>()?
+                .checked_mul(1024)
+                .context("memory size overflow")?)
+        };
+        ensure!(
+            available()?
+                >= bytes
+                    .checked_add(reserve)
+                    .context("resident budget overflow")?,
+            "resident weights plus reserve exceed current memory"
+        );
+        let mut loaded = BTreeMap::new();
+        let mut buffer = vec![0; CHUNK_CAP];
+        for (i, key) in keys.iter().enumerate() {
+            let n = self.tensors[key].bytes;
+            ensure!(
+                available()? >= n + reserve,
+                "resident preload exhausted reserve"
+            );
+            let native = crate::resident::NativeBytes::load(n as usize, |sink| {
+                self.stream(key, &mut buffer, sink)
+            })?;
+            loaded.insert(key.clone(), native);
+            if i % 512 == 0 {
+                eprintln!("resident preload {}/{} tensors", i + 1, keys.len());
+            }
+        }
+        self.resident = loaded;
+        Ok((keys.len(), bytes))
     }
     pub fn require(&self, key: &str, dtype: Dtype, shape: &[u64]) -> Result<&Tensor> {
         let t = self
@@ -230,6 +314,11 @@ impl Catalog {
                 .is_some_and(|n| n <= t.bytes),
             "read outside tensor"
         );
+        #[cfg(feature = "cuda")]
+        if let Some(bytes) = self.resident.get(key) {
+            dst.copy_from_slice(&bytes.as_slice()[offset as usize..offset as usize + dst.len()]);
+            return Ok(());
+        }
         let mut f = File::open(&t.path)?;
         ensure!(FileStamp::read(&f)? == t.stamp, "shard changed since audit");
         f.seek(SeekFrom::Start(
@@ -254,6 +343,13 @@ impl Catalog {
             "stream buffer must be1..8MiB"
         );
         let t = self.tensors.get(key).context("tensor absent")?;
+        #[cfg(feature = "cuda")]
+        if let Some(bytes) = self.resident.get(key) {
+            for (i, chunk) in bytes.as_slice().chunks(buffer.len()).enumerate() {
+                sink((i * buffer.len()) as u64, chunk)?;
+            }
+            return Ok(());
+        }
         let mut offset = 0;
         let mut f = File::open(&t.path)?;
         ensure!(FileStamp::read(&f)? == t.stamp, "shard changed since audit");
@@ -307,4 +403,25 @@ pub fn fp4_logical_shape(t: &Tensor) -> Result<[u64; 2]> {
             .checked_mul(2)
             .context("logical shape overflow")?,
     ])
+}
+
+/// Whole-layer ownership excludes MTP and assigns embeddings/head only to edge ranks.
+pub fn stage_owns(key: &str, start: usize, end: usize) -> Result<bool> {
+    ensure!(start < end && end <= 43, "invalid resident partition");
+    if let Some(rest) = key.strip_prefix("layers.") {
+        let (layer, _) = rest.split_once('.').context("malformed layer tensor")?;
+        let layer: usize = layer.parse()?;
+        ensure!(layer < 43, "non-backbone layer");
+        return Ok((start..end).contains(&layer));
+    }
+    Ok((start == 0 && key == "embed.weight")
+        || (end == 43
+            && [
+                "head.weight",
+                "norm.weight",
+                "hc_head_fn",
+                "hc_head_base",
+                "hc_head_scale",
+            ]
+            .contains(&key)))
 }

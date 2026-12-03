@@ -1,0 +1,42 @@
+{
+  "status": "pass",
+  "requests": 3,
+  "generated_tokens": 5,
+  "exact_logits": 646400,
+  "cache_isolation_A_B_A": true,
+  "weights_loaded_once_per_node": true,
+  "trained_layers": 43,
+  "elapsed_seconds": 140.06523758545518,
+  "binary_sha256": "a83ce35e925e9ab44aac9e669f2e91659b53dfb08bba671eea0359a09c3c3c93",
+  "timings": [
+    {
+      "sequence": 1,
+      "prefill_to_first_token_seconds": 18.294800263,
+      "decode_intervals_seconds": [
+        4.617537444
+      ],
+      "elapsed_seconds": 22.913643779,
+      "local_resident_weight_bytes": 79782039440
+    },
+    {
+      "sequence": 2,
+      "prefill_to_first_token_seconds": 4.470969442,
+      "decode_intervals_seconds": [],
+      "elapsed_seconds": 4.471621446,
+      "local_resident_weight_bytes": 79782039440
+    },
+    {
+      "sequence": 3,
+      "prefill_to_first_token_seconds": 17.273757499,
+      "decode_intervals_seconds": [
+        4.538378621000003
+      ],
+      "elapsed_seconds": 21.813487601,
+      "local_resident_weight_bytes": 79782039440
+    }
+  ],
+  "serving_qualified": false,
+  "http_serving": false,
+  "fp32_bit_comparison": true,
+  "json_decimal_representation_differences": 258552
+}

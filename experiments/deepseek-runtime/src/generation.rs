@@ -43,12 +43,7 @@ pub(crate) fn head(c: &Catalog, x: &[f32]) -> Result<Vec<f32>> {
         let count = 1024.min(129280 - start);
         let mut raw = vec![0; count * 4096 * 2];
         c.read_into("head.weight", (start * 4096 * 2) as u64, &mut raw)?;
-        let w = raw
-            .chunks_exact(2)
-            .map(|b| f32::from_bits((u16::from_le_bytes(b.try_into().unwrap()) as u32) << 16))
-            .collect::<Vec<_>>();
-        ensure!(w.iter().all(|x| x.is_finite()), "nonfinite LM head weight");
-        logits.extend(layer::op(6, &hidden, &w, &[], &[], &[], 1, count, 4096)?);
+        logits.extend(layer::op(9, &hidden, &[], &raw, &[], &[], 1, count, 4096)?);
     }
     Ok(logits)
 }
@@ -106,7 +101,13 @@ pub fn run(c: &Catalog, prompt: &[u64], steps: usize) -> Result<Generation> {
     })
 }
 
-pub(crate) fn block(c: &Catalog, l: usize, token: u64, x: &[f32], state: &mut attention::State) -> Result<Vec<f32>> {
+pub(crate) fn block(
+    c: &Catalog,
+    l: usize,
+    token: u64,
+    x: &[f32],
+    state: &mut attention::State,
+) -> Result<Vec<f32>> {
     let w = HcWeights::load(c, l, "attn")?;
     let normalized = hc::execute(&w, 1, x, &vec![0.; 4096])?.normalized;
     let attended = attention::execute(c, l, &normalized, state)?;

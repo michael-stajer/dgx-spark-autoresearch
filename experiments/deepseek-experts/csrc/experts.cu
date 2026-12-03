@@ -3,6 +3,37 @@
 #include <cuda_fp8.h>
 #include <cmath>
 #include <cstdint>
+#ifdef SPARK_RESIDENT_ENABLED
+static size_t native_borrow_calls=0, native_borrow_bytes=0;
+extern "C" void spark_resident_stats(size_t* calls,size_t* bytes) {*calls=native_borrow_calls;*bytes=native_borrow_bytes;}
+extern "C" int spark_resident_alloc(size_t bytes, void** out) {
+ int count=0; cudaDeviceProp p{};
+ if(cudaGetDeviceCount(&count)!=cudaSuccess || count!=1)return -1;
+ if(cudaGetDeviceProperties(&p,0)!=cudaSuccess || p.major!=12 || p.minor!=1 || !p.managedMemory)return -2;
+ return int(cudaMallocManaged(out,bytes,cudaMemAttachGlobal));
+}
+extern "C" int spark_resident_free(void* p) { return int(cudaFree(p)); }
+static bool native_managed(const void* p) {
+ if(!p)return false;
+ cudaPointerAttributes a{};
+ cudaError_t e=cudaPointerGetAttributes(&a,p);
+ if(e!=cudaSuccess){cudaGetLastError();return false;}
+ return a.type==cudaMemoryTypeManaged;
+}
+static cudaError_t native_bind(uint8_t** dst,const uint8_t* src,size_t n) {
+ if(native_managed(src)){++native_borrow_calls;native_borrow_bytes+=n;*dst=const_cast<uint8_t*>(src);return cudaSuccess;}
+ cudaError_t e=cudaMalloc(dst,n);if(e!=cudaSuccess)return e;
+ return cudaMemcpy(*dst,src,n,cudaMemcpyHostToDevice);
+}
+static void native_release(void* p) { if(p && !native_managed(p))cudaFree(p); }
+#else
+static cudaError_t native_bind(uint8_t** dst,const uint8_t* src,size_t n) {
+ cudaError_t e=cudaMalloc(dst,n);if(e!=cudaSuccess)return e;
+ return cudaMemcpy(*dst,src,n,cudaMemcpyHostToDevice);
+}
+static void native_release(void* p) { cudaFree(p); }
+#endif
+
 
 __device__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 __device__ float fp4(unsigned x) {
@@ -95,11 +126,11 @@ extern "C" int full_expert_fixture(const float* input,const float* weights,
     CHECK(cudaMalloc(&dx,rows*dim*sizeof(float)));CHECK(cudaMalloc(&dg,rows*hidden*sizeof(float)));CHECK(cudaMalloc(&du,rows*hidden*sizeof(float)));
     CHECK(cudaMalloc(&dm,rows*hidden*sizeof(float)));CHECK(cudaMalloc(&dr,rows*sizeof(float)));CHECK(cudaMalloc(&dy,rows*dim*sizeof(float)));
     CHECK(cudaMalloc(&da,rows*dim));CHECK(cudaMalloc(&dsa,rows*dim/128));CHECK(cudaMalloc(&dma,rows*hidden));CHECK(cudaMalloc(&dms,rows*hidden/128));
-    CHECK(cudaMalloc(&dw1,hidden*dim/2));CHECK(cudaMalloc(&dw3,hidden*dim/2));CHECK(cudaMalloc(&dw2,dim*hidden/2));
-    CHECK(cudaMalloc(&ds1,hidden*dim/32));CHECK(cudaMalloc(&ds3,hidden*dim/32));CHECK(cudaMalloc(&ds2,dim*hidden/32));
+    
+    
     CHECK(cudaMemcpy(dx,input,rows*dim*sizeof(float),cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dr,weights,rows*sizeof(float),cudaMemcpyHostToDevice));
-    CHECK(cudaMemcpy(dw1,w1,hidden*dim/2,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dw3,w3,hidden*dim/2,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dw2,w2,dim*hidden/2,cudaMemcpyHostToDevice));
-    CHECK(cudaMemcpy(ds1,s1,hidden*dim/32,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(ds3,s3,hidden*dim/32,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(ds2,s2,dim*hidden/32,cudaMemcpyHostToDevice));
+    CHECK(native_bind(&dw1,w1,hidden*dim/2));CHECK(native_bind(&dw3,w3,hidden*dim/2));CHECK(native_bind(&dw2,w2,dim*hidden/2));
+    CHECK(native_bind(&ds1,s1,hidden*dim/32));CHECK(native_bind(&ds3,s3,hidden*dim/32));CHECK(native_bind(&ds2,s2,dim*hidden/32));
     quantize<<<rows*dim/128,128>>>(dx,da,dsa,rows*dim/128);
     projection<<<(rows*hidden+127)/128,128>>>(da,dw1,dsa,ds1,dg,rows,hidden,dim);
     projection<<<(rows*hidden+127)/128,128>>>(da,dw3,dsa,ds3,du,rows,hidden,dim);
@@ -109,7 +140,7 @@ extern "C" int full_expert_fixture(const float* input,const float* weights,
     CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(output,dy,rows*dim*sizeof(float),cudaMemcpyDeviceToHost));
 cleanup:
     cudaFree(dx);cudaFree(dg);cudaFree(du);cudaFree(dm);cudaFree(dr);cudaFree(dy);cudaFree(da);cudaFree(dsa);cudaFree(dma);cudaFree(dms);
-    cudaFree(dw1);cudaFree(dw2);cudaFree(dw3);cudaFree(ds1);cudaFree(ds2);cudaFree(ds3);
+    native_release(dw1);native_release(dw2);native_release(dw3);native_release(ds1);native_release(ds2);native_release(ds3);
     return int(err);
 }
 extern "C" int quant_fixture(const float* input,uint8_t* output,uint8_t* scales,int count) {
@@ -149,13 +180,13 @@ extern "C" int shared_expert_fixture(const float* input,const uint8_t* w1,const 
     CHECK(cudaMalloc(&dx,rows*dim*sizeof(float)));CHECK(cudaMalloc(&dg,rows*hidden*sizeof(float)));CHECK(cudaMalloc(&du,rows*hidden*sizeof(float)));
     CHECK(cudaMalloc(&dm,rows*hidden*sizeof(float)));CHECK(cudaMalloc(&dr,rows*sizeof(float)));CHECK(cudaMalloc(&dy,rows*dim*sizeof(float)));
     CHECK(cudaMalloc(&da,rows*dim));CHECK(cudaMalloc(&dsa,rows*dim/128));CHECK(cudaMalloc(&dma,rows*hidden));CHECK(cudaMalloc(&dms,rows*hidden/128));
-    CHECK(cudaMalloc(&dw1,hidden*dim));CHECK(cudaMalloc(&dw3,hidden*dim));CHECK(cudaMalloc(&dw2,dim*hidden));
-    CHECK(cudaMalloc(&ds1,scales));CHECK(cudaMalloc(&ds3,scales));CHECK(cudaMalloc(&ds2,scales));
+    
+    
     CHECK(cudaMemcpy(dx,input,rows*dim*sizeof(float),cudaMemcpyHostToDevice));
     // Shared expert has no route weighting. Reuse the activation with an exact unit multiplier.
     {float unit[8]={1,1,1,1,1,1,1,1};CHECK(cudaMemcpy(dr,unit,rows*sizeof(float),cudaMemcpyHostToDevice));}
-    CHECK(cudaMemcpy(dw1,w1,hidden*dim,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dw3,w3,hidden*dim,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dw2,w2,dim*hidden,cudaMemcpyHostToDevice));
-    CHECK(cudaMemcpy(ds1,s1,scales,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(ds3,s3,scales,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(ds2,s2,scales,cudaMemcpyHostToDevice));
+    CHECK(native_bind(&dw1,w1,hidden*dim));CHECK(native_bind(&dw3,w3,hidden*dim));CHECK(native_bind(&dw2,w2,dim*hidden));
+    CHECK(native_bind(&ds1,s1,scales));CHECK(native_bind(&ds3,s3,scales));CHECK(native_bind(&ds2,s2,scales));
     quantize<<<rows*dim/128,128>>>(dx,da,dsa,rows*dim/128);
     shared_projection<<<(rows*hidden+127)/128,128>>>(da,dw1,dsa,ds1,dg,rows,hidden,dim);
     shared_projection<<<(rows*hidden+127)/128,128>>>(da,dw3,dsa,ds3,du,rows,hidden,dim);
@@ -165,7 +196,7 @@ extern "C" int shared_expert_fixture(const float* input,const uint8_t* w1,const 
     CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(output,dy,rows*dim*sizeof(float),cudaMemcpyDeviceToHost));
 cleanup:
     cudaFree(dx);cudaFree(dg);cudaFree(du);cudaFree(dm);cudaFree(dr);cudaFree(dy);cudaFree(da);cudaFree(dsa);cudaFree(dma);cudaFree(dms);
-    cudaFree(dw1);cudaFree(dw2);cudaFree(dw3);cudaFree(ds1);cudaFree(ds2);cudaFree(ds3);return int(err);
+    native_release(dw1);native_release(dw2);native_release(dw3);native_release(ds1);native_release(ds2);native_release(ds3);return int(err);
 }
 __global__ void moe_sum(const float* parts,const float* shared,float* routed,float* output,int experts,int count) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count)return;
@@ -370,18 +401,33 @@ __global__ void index_rotate_quant(const float* x,float* y,int n){
 __global__ void index_scale_weights(const float* x,const float* scale,float* y,int count){
  int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<count)y[i]=bf(bf(x[i])*scale[0]);
 }
+// Preserve scalar BF16 product and FP32 accumulation order while reading native weights.
+__global__ void scalar_native_linear(const float* x,const uint8_t* w,const uint8_t* scale,float* y,int rows,int n,int k,int fp8_weight) {
+ int idx=blockIdx.x*blockDim.x+threadIdx.x;if(idx>=rows*n)return;int r=idx/n,c=idx%n;float sum=0;
+ for(int j=0;j<k;j++) {
+  float value;
+  if(fp8_weight) value=bf(fp8(w[c*k+j])*ldexpf(1.f,int(scale[(c/128)*(k/128)+j/128])-127));
+  else value=__bfloat162float(reinterpret_cast<const __nv_bfloat16*>(w)[c*k+j]);
+  sum+=bf(x[r*k+j])*value;
+ }
+ y[idx]=fp8_weight?bf(sum):sum;
+}
 extern "C" int layer_op_fixture(int mode,const float* input,const float* weights,const uint8_t* bytes,const uint8_t* scales,
  const float* auxiliary,float* output,int rows,int n,int k){
  int devices=0;cudaDeviceProp prop{};
  if(cudaGetDeviceCount(&devices)!=cudaSuccess || devices!=1)return -1;
  if(cudaGetDeviceProperties(&prop,0)!=cudaSuccess || prop.major!=12 || prop.minor!=1)return -2;
  float *dx=nullptr,*dw=nullptr,*daux=nullptr,*dy=nullptr;uint8_t *da=nullptr,*dsa=nullptr,*db=nullptr,*dsb=nullptr;cudaError_t err=cudaSuccess;
- const int width=(mode==0 || mode==1 || mode==6)?k:n;
+ const int width=(mode==0 || mode==1 || mode==6 || mode==9 || mode==10)?k:n;
  CHECK(cudaMalloc(&dx,rows*width*sizeof(float)));CHECK(cudaMalloc(&dy,rows*n*sizeof(float)));CHECK(cudaMemcpy(dx,input,rows*width*sizeof(float),cudaMemcpyHostToDevice));
  if(mode==0){
-  CHECK(cudaMalloc(&da,rows*k));CHECK(cudaMalloc(&dsa,rows*k/128));CHECK(cudaMalloc(&db,n*k));CHECK(cudaMalloc(&dsb,(n/128)*(k/128)));
-  CHECK(cudaMemcpy(db,bytes,n*k,cudaMemcpyHostToDevice));CHECK(cudaMemcpy(dsb,scales,(n/128)*(k/128),cudaMemcpyHostToDevice));
+  CHECK(cudaMalloc(&da,rows*k));CHECK(cudaMalloc(&dsa,rows*k/128));
+  CHECK(native_bind(&db,bytes,n*k));CHECK(native_bind(&dsb,scales,(n/128)*(k/128)));
   quantize<<<rows*k/128,128>>>(dx,da,dsa,rows*k/128);shared_projection<<<(rows*n+127)/128,128>>>(da,db,dsa,dsb,dy,rows,n,k);
+ }else if(mode==9 || mode==10){
+  CHECK(native_bind(&db,bytes,size_t(n)*k*(mode==9?2:1)));
+  if(mode==10){CHECK(native_bind(&dsb,scales,(n/128)*(k/128)));}
+  scalar_native_linear<<<(rows*n+127)/128,128>>>(dx,db,dsb,dy,rows,n,k,mode==10);
  }else if(mode==1 || mode==6){
   CHECK(cudaMalloc(&dw,n*k*sizeof(float)));CHECK(cudaMemcpy(dw,weights,n*k*sizeof(float),cudaMemcpyHostToDevice));
   scalar_bf_linear<<<(rows*n+127)/128,128>>>(dx,dw,dy,rows,n,k,mode==6);
@@ -395,7 +441,7 @@ extern "C" int layer_op_fixture(int mode,const float* input,const float* weights
  else {err=cudaErrorInvalidValue;goto cleanup;}
  CHECK(cudaGetLastError());CHECK(cudaDeviceSynchronize());CHECK(cudaMemcpy(output,dy,rows*n*sizeof(float),cudaMemcpyDeviceToHost));
 cleanup:
- cudaFree(dx);cudaFree(dw);cudaFree(daux);cudaFree(dy);cudaFree(da);cudaFree(dsa);cudaFree(db);cudaFree(dsb);return int(err);
+ cudaFree(dx);cudaFree(dw);cudaFree(daux);cudaFree(dy);cudaFree(da);cudaFree(dsa);native_release(db);native_release(dsb);return int(err);
 }
 
 // Learned pooling is FP32 per feature across time, before the BF16 RMSNorm input.
