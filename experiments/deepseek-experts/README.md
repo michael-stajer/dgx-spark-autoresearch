@@ -401,3 +401,24 @@ It substitutes only a sparse position vector to avoid allocating a million-token
 `native_generation_reference.py` prepares independent logits/cache expectations from that checkpoint frequency oracle.
 Use the protected controller for local and linked GPU evaluation, as for the supplied-frequency generator.
 These checks qualify sampled CPU framework arithmetic and synthetic generation, not the full trained model or GPU framework parity.
+
+## Serial prompt prefill (mode23)
+
+Mode23 consumes `prompt_tokens`, an equal-length batch of token-ID arrays.
+It initializes an empty sliding-window cache, compressor state and indexer state.
+Each prompt token updates attention and runs the routed/shared expert block.
+The final prompt token starts greedy generation through mode21.
+`steps` counts generated tokens, including the prediction from that final prompt token.
+Discarded predictions from earlier prompt positions never replace prompt tokens.
+
+This correctness path uses synthetic one-block weights, width128 and vocab16.
+It accepts1..8 sequences,1..8 prompt tokens per sequence and1..4 generated tokens.
+It generates native position frequencies internally and supports compression ratios4/128.
+It rejects caller-supplied cache, position, initial-token and frequency fields.
+`prefill_logits` and `prefill_trace` contain the prompt positions before the final token.
+The normal generation trace starts at the final prompt position.
+
+The optional expert worker executes actual expert arithmetic on another GB10 host.
+Attention stays on the coordinator. This is not distributed attention or trained full-model serving.
+Serial prompt ingestion is a correctness starting point, not efficient chunked prefill.
+Independent oracle: `prefill_reference.py`; mutation controls: `prefill_mutations.py`.
