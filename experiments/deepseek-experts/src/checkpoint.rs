@@ -21,12 +21,13 @@ fn small_json(path: &Path) -> Result<Value> {
     );
     Ok(serde_json::from_slice(&bytes)?)
 }
-fn raw_tensor(
+fn raw_region(
     root: &Path,
     map: &Value,
     key: &str,
     dtype: &str,
     shape: &[usize],
+    region: Option<(usize, usize, usize, usize)>,
 ) -> Result<Vec<u8>> {
     let relative = map[key]
         .as_str()
@@ -78,10 +79,6 @@ fn raw_tensor(
         .checked_mul(bytes_per)
         .context("tensor byte count overflow")?;
     ensure!(
-        expected <= 16 * 1024 * 1024,
-        "tensor exceeds bounded reader cap"
-    );
-    ensure!(
         end >= start && end - start == expected as u64,
         "tensor byte count mismatch"
     );
@@ -89,12 +86,51 @@ fn raw_tensor(
         data_start.checked_add(end).is_some_and(|n| n <= length),
         "tensor data outside shard"
     );
-    file.seek(SeekFrom::Start(
-        data_start.checked_add(start).context("offset overflow")?,
-    ))?;
-    let mut bytes = vec![0u8; expected];
-    file.read_exact(&mut bytes)?;
+    let (first_row, row_count, first_col, col_count, columns) = if let Some((r, nr, c, nc)) = region
+    {
+        ensure!(
+            shape.len() == 2 && nr > 0 && nc > 0,
+            "matrix region required"
+        );
+        ensure!(
+            r.checked_add(nr).is_some_and(|a| a <= shape[0])
+                && c.checked_add(nc).is_some_and(|a| a <= shape[1]),
+            "matrix region out of bounds"
+        );
+        (r, nr, c, nc, shape[1])
+    } else {
+        (0, 1, 0, count, count)
+    };
+    let selected = row_count
+        .checked_mul(col_count)
+        .and_then(|n| n.checked_mul(bytes_per))
+        .context("region overflow")?;
+    ensure!(
+        selected <= 16 * 1024 * 1024,
+        "tensor region exceeds bounded reader cap"
+    );
+    let mut bytes = vec![0u8; selected];
+    for row in 0..row_count {
+        let offset = ((first_row + row) * columns + first_col) * bytes_per;
+        file.seek(SeekFrom::Start(
+            data_start
+                .checked_add(start)
+                .and_then(|a| a.checked_add(offset as u64))
+                .context("offset overflow")?,
+        ))?;
+        let width = col_count * bytes_per;
+        file.read_exact(&mut bytes[row * width..(row + 1) * width])?;
+    }
     Ok(bytes)
+}
+fn raw_tensor(
+    root: &Path,
+    map: &Value,
+    key: &str,
+    dtype: &str,
+    shape: &[usize],
+) -> Result<Vec<u8>> {
+    raw_region(root, map, key, dtype, shape, None)
 }
 fn tensor(root: &Path, map: &Value, key: &str, dtype: &str, shape: &[usize]) -> Result<Vec<f32>> {
     ensure!(
@@ -204,6 +240,91 @@ pub fn indexer(root: &Path, layer: usize) -> Result<Value> {
         "weights_proj":tensor(&root,map,&format!("{prefix}.weights_proj.weight"),"BF16",&[64,4096])?}))
 }
 
+/// Read one real output group. The result is a local partial, not a full attention layer.
+pub fn output_group(root: &Path, layer: usize, group: usize) -> Result<Value> {
+    ensure!(layer < 43 && group < 8, "invalid output layer/group");
+    let root = root.canonicalize()?;
+    let config = small_json(&root.join("config.json"))?;
+    for (key, value) in [
+        ("model_type", json!("deepseek_v4")),
+        ("hidden_size", json!(4096)),
+        ("num_attention_heads", json!(64)),
+        ("head_dim", json!(512)),
+        ("o_groups", json!(8)),
+        ("o_lora_rank", json!(1024)),
+        ("qk_rope_head_dim", json!(64)),
+    ] {
+        ensure!(config[key] == value, "output architecture mismatch: {key}");
+    }
+    let index = small_json(&root.join("model.safetensors.index.json"))?;
+    let map = &index["weight_map"];
+    let prefix = format!("layers.{layer}.attn");
+    let a = raw_region(
+        &root,
+        map,
+        &format!("{prefix}.wo_a.weight"),
+        "F8_E4M3",
+        &[8192, 4096],
+        Some((group * 1024, 1024, 0, 4096)),
+    )?;
+    let sa = raw_region(
+        &root,
+        map,
+        &format!("{prefix}.wo_a.scale"),
+        "F8_E8M0",
+        &[64, 32],
+        Some((group * 8, 8, 0, 32)),
+    )?;
+    let b = raw_region(
+        &root,
+        map,
+        &format!("{prefix}.wo_b.weight"),
+        "F8_E4M3",
+        &[4096, 8192],
+        Some((0, 4096, group * 1024, 1024)),
+    )?;
+    let sb = raw_region(
+        &root,
+        map,
+        &format!("{prefix}.wo_b.scale"),
+        "F8_E8M0",
+        &[32, 64],
+        Some((0, 32, group * 8, 8)),
+    )?;
+    ensure!(
+        a.iter().chain(&b).all(|x| x & 127 != 127),
+        "nonfinite checkpoint output FP8"
+    );
+    ensure!(
+        sa.iter().chain(&sb).all(|x| (95..=159).contains(x)),
+        "output scale outside fixture bounds"
+    );
+    let mut decoded = Vec::with_capacity(a.len());
+    for (i, code) in a.into_iter().enumerate() {
+        let exp = (code >> 3) & 15;
+        let fraction = (code & 7) as f32;
+        let value = if exp == 0 {
+            fraction * 2f32.powi(-9)
+        } else {
+            (1. + fraction / 8.) * 2f32.powi(exp as i32 - 7)
+        };
+        let scale = 2f32.powi(sa[(i / 4096 / 128) * 32 + (i % 4096 / 128)] as i32 - 127);
+        let value = if code & 128 != 0 {
+            -value * scale
+        } else {
+            value * scale
+        };
+        let bits = value.to_bits();
+        decoded.push(f32::from_bits(
+            bits.wrapping_add(0x7fff + ((bits >> 16) & 1)) & 0xffff0000,
+        ));
+    }
+    Ok(
+        json!({"n":4096,"heads":8,"head_dim":512,"groups":1,"output_rank":1024,
+        "woa":decoded,"wob":{"weight":b,"scale":sb}}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +365,36 @@ mod tests {
     }
     fn meta() -> Value {
         json!({"dtype":"BF16","shape":[2],"data_offsets":[0,4]})
+    }
+    #[test]
+    fn matrix_region_selects_rows_and_strided_columns() {
+        let t = Temp::new();
+        t.write(
+            json!({"dtype":"F8_E4M3","shape":[3,4],"data_offsets":[0,12]}),
+            &(0u8..12).collect::<Vec<_>>(),
+        );
+        let map = json!({"test":"test.safetensors"});
+        assert_eq!(
+            raw_region(&t.0, &map, "test", "F8_E4M3", &[3, 4], Some((1, 2, 1, 2))).unwrap(),
+            vec![5, 6, 9, 10]
+        );
+        for region in [
+            (3, 1, 0, 1),
+            (0, 1, 4, 1),
+            (0, 0, 0, 1),
+            (0, 1, 0, 0),
+            (usize::MAX, 1, 0, 1),
+        ] {
+            assert!(raw_region(&t.0, &map, "test", "F8_E4M3", &[3, 4], Some(region)).is_err());
+        }
+    }
+    #[test]
+    fn rejects_wrong_output_architecture_and_group() {
+        let t = Temp::new();
+        std::fs::write(t.0.join("config.json"), b"{}").unwrap();
+        assert!(output_group(&t.0, 0, 0).is_err());
+        assert!(output_group(&t.0, 43, 0).is_err());
+        assert!(output_group(&t.0, 0, 8).is_err());
     }
     #[test]
     fn bf16_and_fp32_read_exactly() {
