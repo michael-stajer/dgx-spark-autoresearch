@@ -277,19 +277,26 @@ fn managed_snapshot_borrows_survive_source_removal_and_failure() {
 }
 
 #[test]
-fn native_format_checks_keep_fp4_and_reject_every_nan_encoding() {
-    use spark_v4_runtime::checkpoint::{Dtype, validate_native_format};
-    for code in 0..=255u8 {
-        assert_eq!(
-            validate_native_format(Dtype::Fp8, &[code]).is_ok(),
-            code & 127 != 127
-        );
-        assert_eq!(
-            validate_native_format(Dtype::E8m0, &[code]).is_ok(),
-            code != 255
-        );
-        assert!(validate_native_format(Dtype::I8, &[code]).is_ok());
-    }
-    let f = Fixture::simple();
-    assert!(!f.open().unwrap().format_validated("a"));
+fn native_format_checks_keep_fp4_and_reject_every_nan_encoding(){
+ use spark_v4_runtime::checkpoint::{Dtype,validate_native_format};
+ for code in 0..=255u8 {
+  assert_eq!(validate_native_format(Dtype::Fp8,&[code]).is_ok(),code&127!=127);
+  assert_eq!(validate_native_format(Dtype::E8m0,&[code]).is_ok(),code!=255);
+  assert!(validate_native_format(Dtype::I8,&[code]).is_ok());
+ }
+ let f=Fixture::simple();assert!(!f.open().unwrap().format_validated("a"));
+}
+
+#[cfg(feature="cuda")]
+#[test]
+fn shared_native_arena_retains_disjoint_regions_and_drops_partial_failure(){
+ use spark_v4_runtime::resident::NativeBytes;
+ assert_eq!(NativeBytes::allocation_bytes(&[1,1,128]).unwrap(),640);
+ assert!(NativeBytes::allocation_bytes(&[]).is_err());
+ assert!(NativeBytes::allocation_bytes(&[usize::MAX,1]).is_err());
+ let mut snapshots=NativeBytes::load_many(&[3,2],|i,sink|sink(0,if i==0{&[1,2,3]}else{&[4,5]})).unwrap();
+ assert_eq!(snapshots[1].as_slice().as_ptr()as usize-snapshots[0].as_slice().as_ptr()as usize,256);
+ assert_eq!(snapshots.remove(0).as_slice(),[1,2,3]);assert_eq!(snapshots[0].as_slice(),[4,5]);drop(snapshots);
+ assert!(NativeBytes::load_many(&[3,2],|i,sink|if i==0{sink(0,&[1,2,3])}else{sink(1,&[4,5])}).is_err());
+ assert_eq!(NativeBytes::load(2,|sink|sink(0,&[8,9])).unwrap().as_slice(),[8,9]);
 }

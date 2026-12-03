@@ -283,25 +283,29 @@ impl Catalog {
                     .context("resident budget overflow")?,
             "resident weights plus reserve exceed current memory"
         );
-        let mut loaded = BTreeMap::new();
+        let lengths = keys
+            .iter()
+            .map(|key| usize::try_from(self.tensors[key].bytes).context("resident length overflow"))
+            .collect::<Result<Vec<_>>>()?;
+        let arena_bytes = crate::resident::NativeBytes::allocation_bytes(&lengths)?;
+        ensure!(
+            arena_bytes as u64 <= budget && available()? >= arena_bytes as u64 + reserve,
+            "aligned resident arena exceeds budget/reserve"
+        );
         let mut buffer = vec![0; CHUNK_CAP];
-        for (i, key) in keys.iter().enumerate() {
-            let n = self.tensors[key].bytes;
-            ensure!(
-                available()? >= n + reserve,
-                "resident preload exhausted reserve"
-            );
-            let native = crate::resident::NativeBytes::load(n as usize, |sink| {
-                self.stream(key, &mut buffer, |offset, chunk| {
-                    validate_native_format(self.tensors[key].dtype, chunk)?;
-                    sink(offset, chunk)
-                })
+        let native = crate::resident::NativeBytes::load_many(&lengths, |i, sink| {
+            let key = &keys[i];
+            ensure!(available()? >= reserve, "resident arena exhausted reserve");
+            self.stream(key, &mut buffer, |offset, chunk| {
+                validate_native_format(self.tensors[key].dtype, chunk)?;
+                sink(offset, chunk)
             })?;
-            loaded.insert(key.clone(), native);
             if i % 512 == 0 {
-                eprintln!("resident preload {}/{} tensors", i + 1, keys.len());
+                eprintln!("resident arena preload {}/{} tensors", i + 1, keys.len());
             }
-        }
+            Ok(())
+        })?;
+        let loaded = keys.iter().cloned().zip(native).collect();
         self.resident = loaded;
         Ok((keys.len(), bytes))
     }

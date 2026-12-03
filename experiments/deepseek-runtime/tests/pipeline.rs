@@ -39,15 +39,8 @@ fn batching_resets_shape_and_retains_explicit_sequence() {
 }
 
 #[test]
-fn batch_frames_cover_full_vocab_but_remain_bounded() {
-    use spark_v4_runtime::pipeline::frame_budgets;
-    for rows in 1..=8 {
-        let (request, response) = frame_budgets(rows).unwrap();
-        assert_eq!(request, rows as u64 * 1024 * 1024);
-        assert_eq!(response, rows as u64 * 8 * 1024 * 1024);
-        assert!(response > (rows * (129280 + 16384) * 24 + 1024) as u64);
-    }
-    for rows in [0, 9, usize::MAX] {
-        assert!(frame_budgets(rows).is_err());
-    }
+fn batch_frames_cover_full_vocab_but_remain_bounded(){
+ use spark_v4_runtime::pipeline::frame_budgets;
+ for rows in 1..=8{let (request,response)=frame_budgets(rows).unwrap();assert_eq!(request,rows as u64*1024*1024);assert_eq!(response,rows as u64*8*1024*1024);assert!(response>(rows*(129280+16384)*24+1024)as u64);}
+ for rows in [0,9,usize::MAX]{assert!(frame_budgets(rows).is_err());}
 }
