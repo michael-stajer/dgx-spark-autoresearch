@@ -1,0 +1,30 @@
+{
+  "status": "pass",
+  "trained_layers": 43,
+  "prompt_tokens": 4,
+  "generated_tokens": 2,
+  "forward_layer_steps": 215,
+  "rank_layers": [
+    [
+      0,
+      22
+    ],
+    [
+      22,
+      43
+    ]
+  ],
+  "exact_local_logit_values": 258560,
+  "exact_local_tokens": 2,
+  "vllm_token_match": true,
+  "elapsed_seconds": 163.71791925095022,
+  "binary_sha256": "e530a815fd74b38703798fc53110e6cfe8c6d1ee3aaa005b9986495435e56f1d",
+  "worker_binary_sha256": "e530a815fd74b38703798fc53110e6cfe8c6d1ee3aaa005b9986495435e56f1d",
+  "worker_initial_available_kib": 27084248,
+  "disk_streamed_weights": true,
+  "resident_weights": false,
+  "transport": "SSH stdio whole-layer pipeline",
+  "tensor_parallel": false,
+  "serving_qualified": false,
+  "throughput_claim": false
+}
