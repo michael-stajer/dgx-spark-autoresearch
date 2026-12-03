@@ -1,0 +1,13 @@
+{
+  "status": "pass",
+  "mode": "fast-disk",
+  "elapsed_seconds": 93.8431702516973,
+  "prompt_tokens": 4,
+  "generated_tokens": 2,
+  "exact_logit_values": 258560,
+  "trained_layers": 43,
+  "resident": false,
+  "full_model_serving": false,
+  "steady_state_throughput": false,
+  "binary_sha256": "14880a30eb8d31bc8e4ea9e7f026799b275ae11e44ecec1451e3eee639184eae"
+}

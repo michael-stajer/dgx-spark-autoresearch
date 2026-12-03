@@ -7,7 +7,8 @@ fn main() -> Result<()> {
         args.len() == 7 || args.len() == 4 || args.len() == 5 || args.len() == 3,
         "audit ROOT RANKS CONTEXT BATCH RESERVE_BYTES | digest ROOT TENSOR"
     );
-    let c = Catalog::open(std::path::Path::new(&args[2]))?;
+    #[allow(unused_mut)]
+    let mut c = Catalog::open(std::path::Path::new(&args[2]))?;
     #[cfg(feature = "cuda")]
     if args[1] == "hc-step" {
         use std::io::{self, BufRead, Write};
@@ -92,33 +93,121 @@ fn main() -> Result<()> {
         return Ok(());
     }
     #[cfg(feature = "cuda")]
-    if args[1] == "stage" {
+    if args[1] == "stage" || args[1] == "resident-stage" {
         use std::io::{self, BufRead, Read, Write};
         ensure!(args.len() == 5, "stage ROOT START END");
         Backbone::inspect(&c)?;
+        if args[1] == "resident-stage" {
+            let start = std::time::Instant::now();
+            let (tensors, bytes) = c.pin_stage(
+                args[3].parse()?,
+                args[4].parse()?,
+                90 * 1024 * 1024 * 1024,
+                8 * 1024 * 1024 * 1024,
+            )?;
+            eprintln!(
+                "resident preload complete tensors={tensors} bytes={bytes} seconds={}",
+                start.elapsed().as_secs_f64()
+            );
+        }
         let mut stage = spark_v4_runtime::pipeline::Stage::new(args[3].parse()?, args[4].parse()?)?;
         let mut input = io::stdin().lock();
         loop {
-            let mut line=String::new();
-            Read::by_ref(&mut input).take(1024*1024+1).read_line(&mut line)?;
-            if line.is_empty(){break;}
-            ensure!(line.len()<=1024*1024 && line.ends_with('\n'), "oversized or truncated stage request");
-            let req=serde_json::from_str(&line)?;
-            println!("{}",serde_json::to_string(&stage.run(&c,req)?)?);
+            let mut line = String::new();
+            Read::by_ref(&mut input)
+                .take(1024 * 1024 + 1)
+                .read_line(&mut line)?;
+            if line.is_empty() {
+                break;
+            }
+            ensure!(
+                line.len() <= 1024 * 1024 && line.ends_with('\n'),
+                "oversized or truncated stage request"
+            );
+            let value: serde_json::Value = serde_json::from_str(&line)?;
+            if value.get("reset_sequence").is_some() {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Reset {
+                    reset_sequence: u64,
+                }
+                let reset: Reset = serde_json::from_value(value)?;
+                stage.reset(reset.reset_sequence)?;
+                println!(
+                    "{}",
+                    serde_json::json!({"reset_sequence":reset.reset_sequence})
+                );
+                io::stdout().flush()?;
+                continue;
+            }
+            let req = serde_json::from_value(value)?;
+            println!("{}", serde_json::to_string(&stage.run(&c, req)?)?);
             io::stdout().flush()?;
         }
+        eprintln!(
+            "resident CUDA borrowed calls/bytes {:?}",
+            spark_v4_runtime::resident::stats()
+        );
         return Ok(());
     }
     #[cfg(feature = "cuda")]
-    if args[1] == "generate-linked" {
+    if args[1] == "serve-linked-tokens" {
+        use std::io::{self, BufRead, Read, Write};
+        ensure!(args.len() == 5, "serve-linked-tokens ROOT HOST PEER_BINARY");
+        Backbone::inspect(&c)?;
+        let mut session =
+            spark_v4_runtime::pipeline::Session::start(&mut c, &args[3], &args[4], &args[2])?;
+        let mut input = io::stdin().lock();
+        loop {
+            let mut line = String::new();
+            Read::by_ref(&mut input).take(65537).read_line(&mut line)?;
+            if line.is_empty() {
+                break;
+            }
+            ensure!(
+                line.len() <= 65536 && line.ends_with('\n'),
+                "resident request framing"
+            );
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Request {
+                prompt_tokens: Vec<u64>,
+                steps: usize,
+            }
+            let req: Request = serde_json::from_str(&line)?;
+            println!("{}", session.generate(&req.prompt_tokens, req.steps)?);
+            io::stdout().flush()?;
+        }
+        session.finish()?;
+        return Ok(());
+    }
+    #[cfg(feature = "cuda")]
+    if args[1] == "generate-linked" || args[1] == "generate-resident" {
         use std::io::{self, Read};
         ensure!(args.len() == 5, "generate-linked ROOT HOST PEER_BINARY");
         Backbone::inspect(&c)?;
-        let mut raw=String::new();io::stdin().take(65537).read_to_string(&mut raw)?;
-        ensure!(raw.len()<=65536,"generation request too large");
-        #[derive(serde::Deserialize)]struct Request{prompt_tokens:Vec<u64>,steps:usize}
-        let req:Request=serde_json::from_str(&raw)?;
-        println!("{}",serde_json::to_string(&spark_v4_runtime::pipeline::generate(&c,&req.prompt_tokens,req.steps,&args[3],&args[4],&args[2])?)?);
+        let mut raw = String::new();
+        io::stdin().take(65537).read_to_string(&mut raw)?;
+        ensure!(raw.len() <= 65536, "generation request too large");
+        #[derive(serde::Deserialize)]
+        struct Request {
+            prompt_tokens: Vec<u64>,
+            steps: usize,
+        }
+        let req: Request = serde_json::from_str(&raw)?;
+        let resident = args[1] == "generate-resident";
+        println!(
+            "{}",
+            serde_json::to_string(&spark_v4_runtime::pipeline::generate(
+                &mut c,
+                &req.prompt_tokens,
+                req.steps,
+                &args[3],
+                &args[4],
+                &args[2],
+                resident
+            )?)?
+        );
         return Ok(());
     }
     #[cfg(feature = "cuda")]

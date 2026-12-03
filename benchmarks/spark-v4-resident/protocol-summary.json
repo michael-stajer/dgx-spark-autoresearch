@@ -1,0 +1,13 @@
+{
+  "status": "pass",
+  "rejected": [
+    "reset_skip",
+    "reset_replay",
+    "old_sequence",
+    "future_sequence",
+    "extra_reset",
+    "bad_sequence"
+  ],
+  "gpu_forward_calls": 0,
+  "formal_complete_protocol_proof": false
+}

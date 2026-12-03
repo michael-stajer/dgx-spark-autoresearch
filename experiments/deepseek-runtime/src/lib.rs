@@ -26,3 +26,6 @@ pub mod generation;
 
 #[cfg(feature = "cuda")]
 pub mod pipeline;
+
+#[cfg(feature = "cuda")]
+pub mod resident;

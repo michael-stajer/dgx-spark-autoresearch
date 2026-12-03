@@ -202,3 +202,76 @@ fn rejects_shard_escape_and_alias() {
     .unwrap();
     assert!(f.open().is_err());
 }
+
+#[test]
+fn resident_partition_owns_only_assigned_backbone() {
+    use spark_v4_runtime::checkpoint::stage_owns;
+    for start in 0..43 {
+        for end in start + 1..=43 {
+            for l in 0..43 {
+                assert_eq!(
+                    stage_owns(&format!("layers.{l}.ffn.experts.255.w2.weight"), start, end)
+                        .unwrap(),
+                    (start..end).contains(&l)
+                );
+            }
+            assert_eq!(stage_owns("embed.weight", start, end).unwrap(), start == 0);
+            for name in [
+                "head.weight",
+                "norm.weight",
+                "hc_head_base",
+                "hc_head_scale",
+                "hc_head_fn",
+            ] {
+                assert_eq!(stage_owns(name, start, end).unwrap(), end == 43);
+            }
+            assert!(!stage_owns("mtp.layers.0.weight", start, end).unwrap());
+        }
+    }
+    for (s, e) in [(0, 0), (3, 2), (0, 44)] {
+        assert!(stage_owns("embed.weight", s, e).is_err());
+    }
+    assert!(stage_owns("layers.43.x", 0, 43).is_err());
+}
+#[test]
+fn native_borrow_fallback_preserves_stream_and_caps() {
+    let f = Fixture::simple();
+    let c = f.open().unwrap();
+    assert_eq!(&*c.native("a", 6).unwrap(), &[0, 128, 255, 17, 51, 119]);
+    assert!(c.native("a", 5).is_err());
+    assert!(c.native("missing", 6).is_err());
+}
+#[cfg(feature = "cuda")]
+#[test]
+fn managed_snapshot_borrows_survive_source_removal_and_failure() {
+    let f = Fixture::new();
+    let key = "layers.1.ffn.experts.0.w1.weight";
+    f.write(
+        json!({key:{"dtype":"I8","shape":[2,3],"data_offsets":[0,6]}}),
+        &[0, 128, 255, 17, 51, 119],
+        json!({key:"weights.safetensors"}),
+    );
+    let mut c = f.open().unwrap();
+    assert!(c.pin_stage(1, 2, 5, 1024 * 1024 * 1024).is_err());
+    assert_eq!(c.pin_stage(1, 2, 6, 1024 * 1024 * 1024).unwrap(), (1, 6));
+    assert!(matches!(
+        c.native(key, 6).unwrap(),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    std::fs::remove_file(f.0.join("weights.safetensors")).unwrap();
+    assert_eq!(&*c.native(key, 6).unwrap(), &[0, 128, 255, 17, 51, 119]);
+    let mut row = [0; 3];
+    c.read_into(key, 3, &mut row).unwrap();
+    assert_eq!(row, [17, 51, 119]);
+    let mut got = Vec::new();
+    c.stream(key, &mut [0; 2], |_, b| {
+        got.extend_from_slice(b);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(got, [0, 128, 255, 17, 51, 119]);
+    assert!(c.pin_stage(1, 2, 6, 1024 * 1024 * 1024).is_err());
+    assert!(spark_v4_runtime::resident::NativeBytes::load(6, |sink| sink(1, &[0; 6])).is_err());
+    assert!(spark_v4_runtime::resident::NativeBytes::load(6, |sink| sink(0, &[0; 5])).is_err());
+    assert!(spark_v4_runtime::resident::NativeBytes::load(6, |sink| sink(0, &[0; 7])).is_err());
+}

@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use serde::Serialize;
+use std::borrow::Cow;
 #[cfg(feature = "cuda")]
 use std::collections::BTreeSet;
 #[cfg(feature = "cuda")]
@@ -63,11 +64,10 @@ pub struct Routing {
     pub indices: Vec<i32>,
     pub weights: Vec<f32>,
 }
-fn raw(c: &Catalog, key: &str, d: Dtype, shape: &[u64]) -> Result<Vec<u8>> {
+fn raw<'a>(c: &'a Catalog, key: &str, d: Dtype, shape: &[u64]) -> Result<Cow<'a, [u8]>> {
     let t = c.require(key, d, shape)?;
     ensure!(t.bytes <= CHUNK_CAP as u64, "native tensor read cap");
-    let mut out = vec![0; t.bytes as usize];
-    c.read_into(key, 0, &mut out)?;
+    let out = c.native(key, CHUNK_CAP as u64)?;
     match d {
         Dtype::Fp8 => ensure!(out.iter().all(|b| b & 127 != 127), "FP8 NaN weight"),
         Dtype::E8m0 => ensure!(out.iter().all(|b| *b != 255), "E8M0 NaN scale"),
@@ -75,16 +75,16 @@ fn raw(c: &Catalog, key: &str, d: Dtype, shape: &[u64]) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
-pub struct ExpertWeights {
-    w1: Vec<u8>,
-    s1: Vec<u8>,
-    w3: Vec<u8>,
-    s3: Vec<u8>,
-    w2: Vec<u8>,
-    s2: Vec<u8>,
+pub struct ExpertWeights<'a> {
+    w1: Cow<'a, [u8]>,
+    s1: Cow<'a, [u8]>,
+    w3: Cow<'a, [u8]>,
+    s3: Cow<'a, [u8]>,
+    w2: Cow<'a, [u8]>,
+    s2: Cow<'a, [u8]>,
 }
-impl ExpertWeights {
-    pub fn load(c: &Catalog, layer: usize, id: Option<usize>) -> Result<Self> {
+impl<'a> ExpertWeights<'a> {
+    pub fn load(c: &'a Catalog, layer: usize, id: Option<usize>) -> Result<Self> {
         ensure!(
             layer < 43 && id.is_none_or(|id| id < 256),
             "invalid expert address"
@@ -95,7 +95,7 @@ impl ExpertWeights {
         } else {
             format!("layers.{layer}.ffn.shared_experts")
         };
-        let matrix = |name: &str, out: u64, input: u64| -> Result<(Vec<u8>, Vec<u8>)> {
+        let matrix = |name: &str, out: u64, input: u64| -> Result<(Cow<'a, [u8]>, Cow<'a, [u8]>)> {
             let (dtype, shape, scale) = if shared {
                 (Dtype::Fp8, [out, input], [out / 128, input / 128])
             } else {
