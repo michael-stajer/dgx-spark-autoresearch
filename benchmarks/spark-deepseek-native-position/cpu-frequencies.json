@@ -1,0 +1,16 @@
+{
+  "status": "pass",
+  "cases": 1935,
+  "compared_values": 132288,
+  "nonidentical_values": 0,
+  "invalid_inputs": 8,
+  "checkpoint_source_sha256": "c0c19e6c9fa439bac7fbb1c5bc1868232dfd5aa2f439a548d0e33dcc2a9edd3f",
+  "torch_version": "2.11.0+cu130",
+  "framework_device": "cpu",
+  "full_context_serving": false,
+  "full_model": false,
+  "throughput_claim": false,
+  "prepared_sha256": "bea4c4c5b3a8d12535b20fadb3fa12a62b7bf471436dfe584a872c3cf43df28e",
+  "binary_sha256": "74c9ddac6195a4716db3691deda512138883b08cdad3f8fa4c0826189f0eaa2c",
+  "reference_sha256": "7b6cd4b6f0924b3393f9d96c55ce46a01513fe9e3420c2082e3afda25b28aef9"
+}

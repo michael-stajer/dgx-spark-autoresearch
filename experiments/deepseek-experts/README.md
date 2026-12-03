@@ -376,3 +376,28 @@ Pass the existing host/binary arguments to the tiny evaluator for linked expert 
 Run evaluation/build phases through the protected300-second controller on shared production hardware.
 Keep weights, prepared arrays and private topology out of the public repository.
 No full DeepSeek model, quality, HTTP serving or new throughput result follows from these fixtures.
+
+
+### Native V4 position encoding
+
+Mode21 accepts `"native_frequencies": true` in place of the top-level `frequencies` array.
+The Rust CPU module constructs query and completed-compression-group rotations internally.
+It preserves the V4 configuration:64 rotary features, theta10000 for window-only layers,
+and theta160000 with YaRN factor16/original65536/beta32/1 for compressed layers.
+A compressed key uses the first position of its completed group, including ratio4 overlap.
+Requests with both native mode and supplied top-level step frequencies are rejected.
+The previous supplied-frequency path remains available for independent regression checks.
+This removes supplied positions from synthetic tiny generation; its initial cache history remains synthetic.
+
+Mode22 returns CPU-only `query` and `compressed` frequency arrays for a `position` and `ratio`.
+It accepts positions0..1048575 and ratios0/4/128. It never initializes CUDA or loads weights.
+Those arithmetic bounds do not extend the existing tiny model's four-step/position508 continuation cap.
+Full-context serving, prompt prefill and native positions in standalone mode18/20 remain unqualified.
+
+`position_reference.py --framework CHECKPOINT_MODEL_PY PREPARED_JSON` freezes checkpoint CPU outputs.
+It substitutes only a sparse position vector to avoid allocating a million-token table on production.
+`position_reference.py --evaluate BINARY PREPARED_JSON RECEIPT_JSON` compares exact FP32 values and rejects invalid inputs.
+`position_mutations.py POSITION_RS PREPARED_JSON RECEIPT_JSON` catches four deliberate arithmetic/scheduling errors.
+`native_generation_reference.py` prepares independent logits/cache expectations from that checkpoint frequency oracle.
+Use the protected controller for local and linked GPU evaluation, as for the supplied-frequency generator.
+These checks qualify sampled CPU framework arithmetic and synthetic generation, not the full trained model or GPU framework parity.

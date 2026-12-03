@@ -8,6 +8,8 @@ mod hc;
 mod indexer;
 mod layer;
 mod moe;
+mod position;
+mod position_config;
 mod projections;
 mod tiny;
 mod worker;
@@ -82,7 +84,10 @@ fn bytes(v: &Value, n: usize) -> Result<Vec<u8>> {
         .collect()
 }
 fn run(v: Value) -> Result<Value> {
-    let mode = size(&v, "mode", 0, 21)?;
+    let mode = size(&v, "mode", 0, 22)?;
+    if mode == 22 {
+        return position_config::diagnostic(&v);
+    }
     let rows = size(&v, "rows", 1, 8)?;
     let n = size(&v, "n", 1, 4096)?;
     let mem = std::fs::read_to_string("/proc/meminfo")?;

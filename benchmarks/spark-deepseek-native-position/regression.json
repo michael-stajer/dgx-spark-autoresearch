@@ -1,0 +1,18 @@
+{
+  "status": "pass",
+  "invalid_inputs": 9,
+  "worker_faults_rejected": 0,
+  "cases": 6,
+  "compared_values": 5592209,
+  "nonidentical_values": 0,
+  "binary_sha256": "74c9ddac6195a4716db3691deda512138883b08cdad3f8fa4c0826189f0eaa2c",
+  "manifest_sha256": "779e819b237050ff4c65b46551419665b821fedbf363c90e2a8425142de9bbf9",
+  "reference_sha256": "3e2ce7ec03d06a480190b3636319e77b80667e0f530e39d9b9abe18e333fe5a9",
+  "full_model": false,
+  "framework_parity": false,
+  "synthetic_weights": true,
+  "two_host_experts": false,
+  "distributed_attention": false,
+  "supplied_frequencies": true,
+  "throughput_claim": false
+}
