@@ -1,0 +1,7 @@
+{
+  "status": "pass",
+  "tests": 11,
+  "command": "cargo test --release --offline --locked",
+  "format_command": "cargo fmt --check",
+  "scope": "bounded checkpoint reader and circular index/masked/future entry rejection; no CUDA calls"
+}

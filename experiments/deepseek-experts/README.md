@@ -232,3 +232,52 @@ Do not describe the fixture as an exact replacement for the installed indexer.
 
 Distributed indexer work must preserve the global head-count scale and reduce scores before top-k.
 The local fixture does not qualify distributed indexer execution or reduction rounding.
+
+
+## Circular decode and production-sized sparse selection
+
+Mode17 updates a fixed128-token circular window and attends to that window plus completed compressed entries.
+Inputs are post-projection queries, current quantized KV, prior physical window storage, completed compressed KV and selected IDs.
+The fixture keeps window indices in chronological order, with unwritten slots masked by-1.
+Compressed entries begin at physical offset128, including during early decode.
+Ratio4 accepts up to512 selected compressed IDs per row. Ratio128 attends to every supplied compressed entry.
+Query projection, compression, grouped output projection and HTTP serving remain outside this mode.
+The reduced mode10 layer and tiny generator still use their prior chronological cache representation.
+Mode17 does not automatically convert those callers or enable full-model generation.
+
+The sparse core now accepts up to4096 cache/selection entries.
+Mode17 limits completed compressed entries to3968 and bounds cache work separately.
+These explicit fixture limits do not establish a production context limit.
+A position-only uncompressed test at1,048,575 verifies modulo indexing, not full-model long-context quality.
+
+41 new cases compare4,832,497 outputs, cache values and IDs exactly against frozen independent CPU expectations.
+Six cases use64 heads of512 features with128 window entries plus512 compressed entries, at rows1/4/8.
+Other cases cover window rollover, compression boundaries, masked/duplicate selections and sink/zero-query behavior.
+Eleven CPU tests and64 prior attention, ratio4 and local-generation regression cases pass.
+Use the independent C++ oracle only to prepare reference data before shared GPU trial time:
+
+```sh
+c++ -O2 -ffp-contract=off -std=c++17 attention_oracle.cpp -o /protected/attention-oracle
+python3 circular_reference.py --prepare /protected/circular /protected/attention-oracle
+python3 circular_reference.py --evaluate BINARY receipt.json /protected/circular 30:32
+```
+
+Freeze the C++ source, compiler-built oracle, Python imports and prepared manifest/data outside candidate edits.
+Evaluate separate bounded slices through the protected production guards and300-second wrapper.
+Rows are arithmetic batch rows; this is not an HTTP concurrency or inference-throughput benchmark.
+
+### Checkpoint framework comparison remains incomplete
+
+The unmodified checkpoint TileLang kernel cannot launch64 heads of512 features on the tested GB10.
+Its requested141,312-byte dynamic shared-memory allocation fails.
+The diagnostic can run independent16-head groups using the same unmodified checkpoint source.
+This split matches the two reduced cases exactly, but59 of852,480 BF16 values differ across the complete eight-case comparison.
+Maximum absolute error is0.000244140625. These differences remain qualification gaps; no tolerance was relaxed.
+The diagnostic does not identify or qualify the production vLLM attention backend.
+Neither scalar-oracle agreement nor reference-kernel head splitting establishes full-model quality, full context or speed.
+
+`framework_attention_probe.py` reproduces the unsplit diagnostic.
+`framework_attention_probe_split.py` runs the independent16-head groups.
+Provide a read-only checkpoint kernel path and the protected prepared directory.
+The installed image requires an executable temporary directory for TileLang's compiled shared libraries.
+Keep the original checkpoint and production containers unchanged.
