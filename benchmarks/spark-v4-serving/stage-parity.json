@@ -1,0 +1,44 @@
+{
+  "status": "pass",
+  "checks": [
+    {
+      "layer": 0,
+      "steps": 4,
+      "exact_values": 65536,
+      "elapsed_seconds": {
+        "disk": 2.2565543595701456,
+        "resident": 5.5625780411064625
+      }
+    },
+    {
+      "layer": 2,
+      "steps": 4,
+      "exact_values": 65536,
+      "elapsed_seconds": {
+        "disk": 3.8184292055666447,
+        "resident": 4.472545478492975
+      }
+    },
+    {
+      "layer": 21,
+      "steps": 4,
+      "exact_values": 65536,
+      "elapsed_seconds": {
+        "disk": 2.6130804158747196,
+        "resident": 4.107394186779857
+      }
+    },
+    {
+      "layer": 42,
+      "steps": 4,
+      "exact_values": 194816,
+      "elapsed_seconds": {
+        "disk": 5.324795104563236,
+        "resident": 4.438869563862681
+      }
+    }
+  ],
+  "trained_weights": true,
+  "full_model_serving": false,
+  "throughput_claim": false
+}

@@ -32,10 +32,10 @@ fn native<'a>(
     let t = c.require(key, d, shape)?;
     ensure!(t.bytes <= 64 * 1024 * 1024, "native matrix cap64MiB");
     let out = c.native(key, 64 * 1024 * 1024)?;
-    if d == Dtype::Fp8 {
+    if !c.format_validated(key) && d == Dtype::Fp8 {
         ensure!(out.iter().all(|b| b & 127 != 127), "NaN FP8 weight");
     }
-    if d == Dtype::E8m0 {
+    if !c.format_validated(key) && d == Dtype::E8m0 {
         ensure!(out.iter().all(|b| *b != 255), "NaN E8M0 scale");
     }
     Ok(out)

@@ -145,3 +145,52 @@ pub fn execute(w: &HcWeights, rows: usize, input: &[f32], branch: &[f32]) -> Res
     );
     Ok(out)
 }
+
+#[cfg(feature = "cuda")]
+pub fn apply(pre: &HcOutput, rows: usize, input: &[f32], branch: &[f32]) -> Result<Vec<f32>> {
+    ensure!(
+        (1..=8).contains(&rows)
+            && input.len() == rows * 16384
+            && branch.len() == rows * 4096
+            && pre.post_weight.len() == rows * 4
+            && pre.comb.len() == rows * 16,
+        "HC apply shape"
+    );
+    ensure!(
+        input
+            .iter()
+            .chain(branch)
+            .chain(&pre.post_weight)
+            .chain(&pre.comb)
+            .all(|v| v.is_finite()),
+        "HC apply finite inputs"
+    );
+    unsafe extern "C" {
+        fn hc_apply_fixture(
+            input: *const f32,
+            branch: *const f32,
+            post: *const f32,
+            comb: *const f32,
+            out: *mut f32,
+            rows: i32,
+            n: i32,
+        ) -> i32;
+    }
+    let mut out = vec![0.; rows * 16384];
+    let code = unsafe {
+        hc_apply_fixture(
+            input.as_ptr(),
+            branch.as_ptr(),
+            pre.post_weight.as_ptr(),
+            pre.comb.as_ptr(),
+            out.as_mut_ptr(),
+            rows as i32,
+            4096,
+        )
+    };
+    ensure!(
+        code == 0 && out.iter().all(|v| v.is_finite()),
+        "HC apply CUDA or finite output failure:{code}"
+    );
+    Ok(out)
+}

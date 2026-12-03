@@ -68,10 +68,12 @@ fn raw<'a>(c: &'a Catalog, key: &str, d: Dtype, shape: &[u64]) -> Result<Cow<'a,
     let t = c.require(key, d, shape)?;
     ensure!(t.bytes <= CHUNK_CAP as u64, "native tensor read cap");
     let out = c.native(key, CHUNK_CAP as u64)?;
-    match d {
-        Dtype::Fp8 => ensure!(out.iter().all(|b| b & 127 != 127), "FP8 NaN weight"),
-        Dtype::E8m0 => ensure!(out.iter().all(|b| *b != 255), "E8M0 NaN scale"),
-        _ => {}
+    if !c.format_validated(key) {
+        match d {
+            Dtype::Fp8 => ensure!(out.iter().all(|b| b & 127 != 127), "FP8 NaN weight"),
+            Dtype::E8m0 => ensure!(out.iter().all(|b| *b != 255), "E8M0 NaN scale"),
+            _ => {}
+        }
     }
     Ok(out)
 }
