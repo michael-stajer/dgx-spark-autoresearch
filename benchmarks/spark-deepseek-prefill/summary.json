@@ -1,0 +1,46 @@
+{
+  "status": "pass",
+  "cpu_tests": 21,
+  "new_cases": 24,
+  "new_compared_values": 24258558,
+  "nonidentical_values": 0,
+  "malformed_input_forms": 15,
+  "regression_cases": 6,
+  "regression_compared_values": 5600594,
+  "mutations": [
+    "first-token",
+    "last-token",
+    "row-swap"
+  ],
+  "binary_sha256": "51d28bf8c5bf4809570d279e39fb6ca1e5b5cb23b08b9fb45b2c3785eb46d428",
+  "rows": [
+    1,
+    4,
+    8
+  ],
+  "ratios": [
+    4,
+    128
+  ],
+  "prompt_lengths": [
+    1,
+    5
+  ],
+  "generation_tokens": 3,
+  "prompt_ingestion": "serial_teacher_forcing_from_empty_state",
+  "synthetic_weights": true,
+  "two_host_experts": true,
+  "distributed_attention": false,
+  "full_model": false,
+  "http_serving": false,
+  "throughput_claim": false,
+  "production_changed": false,
+  "successful_guarded_phases": 16,
+  "minimum_available_gib": 21.233001708984375,
+  "maximum_production_health_seconds": 0.0022250674664974213,
+  "failed_or_deferred_attempts": [
+    "Initial source manifest used wrong relative paths; corrected before any GPU execution.",
+    "First build yielded after CPU tests when production became active; complete build/test retry passed.",
+    "First linked8 ratio4 phase yielded to production traffic; failed log/guard retained and fresh idle retry passed."
+  ]
+}

@@ -10,6 +10,7 @@ mod layer;
 mod moe;
 mod position;
 mod position_config;
+mod prefill;
 mod projections;
 mod tiny;
 mod worker;
@@ -84,7 +85,7 @@ fn bytes(v: &Value, n: usize) -> Result<Vec<u8>> {
         .collect()
 }
 fn run(v: Value) -> Result<Value> {
-    let mode = size(&v, "mode", 0, 22)?;
+    let mode = size(&v, "mode", 0, 23)?;
     if mode == 22 {
         return position_config::diagnostic(&v);
     }
@@ -104,6 +105,9 @@ fn run(v: Value) -> Result<Value> {
         std::env::var_os("CUDA_DEVICE_MODALITY").is_none(),
         "unset CUDA_DEVICE_MODALITY"
     );
+    if mode == 23 {
+        return prefill::run(&v, rows, n);
+    }
     if mode == 21 {
         return compressed_tiny::run(&v, rows, n);
     }
