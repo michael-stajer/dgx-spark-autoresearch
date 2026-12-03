@@ -1,0 +1,47 @@
+{
+  "status": "pass",
+  "cases": 1,
+  "compared_values": 217217,
+  "nonidentical_values": 0,
+  "binary_sha256": "b93a356fef21db5ae4fa9a2c243d4f72f2bdd8e57d058d3f341eee6b37d032ab",
+  "reference_sha256": "8e00e62348d24f853ddfc59145dfa80e78290ee8fdb2ad7e43f197ad5143dbed",
+  "manifest_sha256": "f1430557d77448abea7984db2a95a7b45b3202ec0eec1f0f88aaedf839dfbadf",
+  "details": [
+    {
+      "layer": 3,
+      "group": 0,
+      "tensor_sha256": {
+        "a": "eec278c6c76815878b71d9f89f21336b8cfe9ab5a6a49d8857f5ec2b40e72f4a",
+        "sa": "aef52b81cdf9c73de789affb66f70ca079130dcefd59f58d2e3cae5cf09d0a28",
+        "b": "2b783ee34549b8f8ca9339e081523245a9c6ba4580ada29aba61d99f429398ec",
+        "sb": "9e02c0c6f979c86cb3e276a8fa42e85870ca62b892238a37e1a8ddbd919d5573",
+        "layers.3.attn.wq_a.weight": "d789583d090d2865bbaf86fb0521b0847a79e2417a0e7c5e70ef43a0468d90df",
+        "layers.3.attn.wq_a.scale": "81eff7be2e8b938ffaa3af9407d85ea81c3d9c1cb539ef74b18caa62e2dd336c",
+        "layers.3.attn.wkv.weight": "6a2db8d064248045779d264d5e17bff64f265489ddd46d3108fc32c9aef50f06",
+        "layers.3.attn.wkv.scale": "540abe2bbf66bd6c8ebd21ca2f1894b19bfa670306fa7e92cbb21de6a930405a",
+        "layers.3.attn.q_norm.weight": "3ca83c47bb85de13e5850a664b2a06c13d8b67e38cd0668f2427e2843a803141",
+        "layers.3.attn.kv_norm.weight": "42eff990439d348e734b9e4eb0ee1119520042f78ccc0bbcc38cd6bdd6135f83",
+        "layers.3.attn.attn_sink": "f7589f284a13d175fab5e1f346f52ae1e57cd3bbfbc433d1b2c5fdba874f8097",
+        "local_wqb": "4cd29d5c028a37691fd023e3fbc8fb92e8b467e94c97a43a2ef51ec6a38b5ba1",
+        "local_wqb_scale": "da50fd9096edf2069dd32d461f47eb4ee325d4683785a519758595cff15cebac",
+        "layers.3.attn.compressor.ape": "45dd77ea17251870d56afb429a0a76093fdadc290500aed27130d1ad32375716",
+        "layers.3.attn.compressor.norm.weight": "e69b27869126dd5e5e6eb96bfa92bdee4c7474ced3f7af8b909416860de765fe",
+        "layers.3.attn.compressor.wkv.weight": "79cd97ab7621210200ea2b3161878f7e32633dbc3bdf6d27516e6518220b8637",
+        "layers.3.attn.compressor.wgate.weight": "282fce242df3dd61eceb2ef751130dee076b83b55955849e1670bb53dc6e8883"
+      }
+    }
+  ],
+  "actual_checkpoint_weights": true,
+  "inputs": "synthetic hidden input, prior state and supplied frequencies",
+  "local_attention_heads": 8,
+  "global_indexer_heads": 64,
+  "head_dim": 512,
+  "hidden_size": 4096,
+  "query_rank": 1024,
+  "output_rank": 1024,
+  "full_layer": false,
+  "distributed_reduction": false,
+  "full_model": false,
+  "framework_parity": false,
+  "throughput_claim": false
+}

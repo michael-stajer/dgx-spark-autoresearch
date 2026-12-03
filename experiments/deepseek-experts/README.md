@@ -292,7 +292,7 @@ RoPE frequencies are supplied. Hidden/query/output ranks are bounded multiples o
 Head dimensions are128 or512, with1..64 heads divided into1..8 output groups.
 The fixture remains allocation-heavy and transfers intermediate arrays through host memory.
 It is not an efficient serving engine, a trained language model or a throughput result.
-Compressed attention remains in the separate reduced fixtures. Mode18 requires ratio0.
+Mode18 requires ratio0; mode20 below adds learned compressed integration.
 
 Mode19 tests inverse RoPE and the grouped BF16/FP8 output path separately.
 The installed checkpoint stores `wo_a` as FP8; the checkpoint reference dequantizes it to BF16.
@@ -329,5 +329,50 @@ BF16 de-rotation/grouped projection and activation quantization codes/scales mat
 The root cause is unknown. Preserve initial, synchronized and reverse-order receipts; exact cold-call parity is unqualified.
 No tolerance was relaxed and this diagnostic does not establish a production vLLM defect.
 The earlier sparse-attention rounding and tied-indexer-ID gaps remain open.
-Full checkpoint inference, compressed integration, native positional frequencies, distributed reduction,
+Full checkpoint inference, native positional frequencies, distributed reduction,
 API/research quality and matched performance still need qualification before a production switch.
+
+## Learned compressed circular decode (modes20/21)
+
+Mode20 joins the learned multihead projections from mode18 with both learned compressors,
+the global-head-count indexer, the physical128-token circular cache and grouped output.
+It accepts ratio0/4/128. Mode18 retains its ratio0 contract.
+Compressed mode20 accepts positions0..511, attention dimensions128/512 and rows1/4/8.
+Those limits bound correctness work; they are not supported production context limits.
+Ratio4 updates the attention and indexer compressors, appends each completed compressed entry,
+then selects visible entries before attention. Compressor RoPE frequencies are supplied separately
+from query frequencies. All indexer heads are local to the coordinator; no distributed score reduction occurs.
+The current ascending-ID tie policy and framework arithmetic gaps remain unresolved.
+
+Mode21 runs four or fewer greedy steps through a synthetic one-block V4 model.
+It includes token embeddings, Hyper-Connections, compressed circular attention, routed/shared experts,
+final normalization and vocabulary logits. Tests carry states through positions126..129.
+It accepts a supplied state and per-step frequency tables. This is a continuation fixture;
+its prehistory is synthetic. It does not qualify prompt prefill or native positional encoding.
+The existing bounded SSH worker can compute expert partitions on a second GB10.
+Attention stays on the coordinator. This is genuine two-GPU expert computation, not attention tensor parallelism.
+All host allocations/transfers remain correctness scaffolding and are not performance recommendations.
+
+`--compressed-attention-checkpoint ROOT LAYER GROUP` loads all learned weights for one local output group,
+plus the real KV compressor and (for ratio4) all64 indexer heads and their compressor.
+It preserves global indexer scaling while omitting the other attention groups.
+The loader validates architecture, shape, dtype, offsets and bounded regions before reading tensor data.
+Loaded weights override request values; runtime compressor state and frequency arrays remain supplied.
+Each region retains the16MiB read cap. The output is a BF16-rounded local group partial.
+It cannot establish complete layer or distributed projection equivalence.
+
+Portable references prepare frozen CPU expectations before GPU tests:
+
+```sh
+python3 compressed_decode_reference.py --prepare DATA PROJECTION_ORACLE ATTENTION_ORACLE
+python3 compressed_decode_reference.py --evaluate BINARY receipt.json DATA 0:7
+python3 compressed_tiny_reference.py --prepare DATA PROJECTION_ORACLE ATTENTION_ORACLE
+python3 compressed_tiny_reference.py --evaluate BINARY receipt.json DATA 0:2
+python3 real_compressed_decode_reference.py --prepare CHECKPOINT DATA PROJECTION_ORACLE ATTENTION_ORACLE
+python3 real_compressed_decode_reference.py --evaluate BINARY CHECKPOINT DATA receipt.json 0:1
+```
+
+Pass the existing host/binary arguments to the tiny evaluator for linked expert trials.
+Run evaluation/build phases through the protected300-second controller on shared production hardware.
+Keep weights, prepared arrays and private topology out of the public repository.
+No full DeepSeek model, quality, HTTP serving or new throughput result follows from these fixtures.
