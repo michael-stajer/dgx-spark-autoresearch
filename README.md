@@ -4,7 +4,7 @@ A hardware-specialized **Rust + native SM_121a CUDA + direct 200 GbE RoCE (`libi
 
 Inspired by and forked from **[tobi/dgx-station-autoresearch](https://github.com/tobi/dgx-station-autoresearch)** by Tobi Lütke (`@tobi`). Tobi's GB300 autoresearch methodology, single-hardware specialization philosophy, and measurement discipline shaped this port from start to finish.
 
-**Status: live in production (`crates/ds-v4-tp2`, branch `tp2-0731-autoresearch`).**
+**Status: live in production (`crates/ds-v4-tp2`).**
 - Beats live `vLLM` TP=2 + DSpark-5 by **1.47×–1.93×** on decode throughput (C=1 through C=4 and 7.4K long context) and **10.1×** on cold boot (`45 s` vs `454 s`), while upgrading KV cache precision from FP8 to **full BF16** across 4 × 135K-token slots.
 - Passes **12/12** public production API contract checks (`/v1/chat/completions`, native `/v1/responses`, SSE streaming, JSON Schema, `<think>` reasoning, streaming DSML tool calls, multi-turn tool continuation, and background jobs).
 
