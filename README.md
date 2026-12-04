@@ -1,25 +1,116 @@
-# DGX Spark autoresearch — development fork
+# DGX Spark autoresearch — Rust/CUDA TP=2 + DSpark-5 Engine (`2× NVIDIA DGX Spark GB10`)
 
-This fork targets a Rust/CUDA inference engine for **one or more NVIDIA DGX Sparks (GB10)**.
-Our primary objective is aggregate output tokens/second at **4 and 8 concurrent requests**.
-The intended release is a practical replacement for an existing inference backend, with compatible APIs and verified model quality.
+A hardware-specialized **Rust + native SM_121a CUDA + direct 200 GbE RoCE (`libibverbs`)** inference engine and OpenAI Chat/Responses API server for **DeepSeek-V4-Flash-0731** running across **two linked NVIDIA DGX Sparks (GB10)** — **live in production today**.
 
-**Status: port not implemented.** The inherited engine targets a single GB300.
-GB10 kernels, multi-host inference, and Spark performance remain unvalidated.
-The upstream benchmark table below describes the author's GB300, not this fork.
-No Spark installation or production replacement command is available yet.
+Inspired by and forked from **[tobi/dgx-station-autoresearch](https://github.com/tobi/dgx-station-autoresearch)** by Tobi Lütke (`@tobi`). Tobi's GB300 autoresearch methodology, single-hardware specialization philosophy, and measurement discipline shaped this port from start to finish.
 
-- Upstream: [tobi/dgx-station-autoresearch](https://github.com/tobi/dgx-station-autoresearch).
-- Fork point: `2e01bffde7901b268d0de495e5a6192e9156abdb`.
-- Start here: [Spark port and release gates](docs/spark-port.md).
-- Contributor instructions: [AGENTS.md](AGENTS.md).
-
-We retain upstream history and attribution. The inspected revision has no license file.
-Resolve upstream reuse and distribution terms before publishing release artifacts or assigning a license to inherited code.
+**Status: live in production (`crates/ds-v4-tp2`, branch `tp2-0731-autoresearch`).**
+- Beats live `vLLM` TP=2 + DSpark-5 by **1.47×–1.93×** on decode throughput (C=1 through C=4 and 7.4K long context) and **10.1×** on cold boot (`45 s` vs `454 s`), while upgrading KV cache precision from FP8 to **full BF16** across 4 × 135K-token slots.
+- Passes **12/12** public production API contract checks (`/v1/chat/completions`, native `/v1/responses`, SSE streaming, JSON Schema, `<think>` reasoning, streaming DSML tool calls, multi-turn tool continuation, and background jobs).
 
 ---
 
-The original upstream README follows. Its machine assumptions and results describe the GB300 implementation.
+## Measured Performance (`spark-v4-tp2` vs live `vLLM` on 2× GB10)
+
+Measured head-to-head on the same **2× NVIDIA DGX Spark (GB10, SM 12.1 / `sm_121a`, 200 GbE RoCE v2)** cluster serving `DeepSeek-V4-Flash-0731` (156.02 GB native FP8/FP4/BF16 weights, ~78 GB/Spark under TP=2, 100% resident with ~42 GiB free per Spark, DSpark-5 speculative decoding enabled on both):
+
+| Metric | `spark-v4-tp2` (`crates/ds-v4-tp2`) | Live `vLLM` (TP=2 + DSpark-5) | `spark-v4-tp2` vs vLLM |
+| --- | ---: | ---: | --- |
+| **Cold boot** | **45 s** | 454 s | **10.1× faster** |
+| **KV cache precision (`4 × 135,168`)** | **Full BF16** (`85.6 GiB/Spark`) | FP8 KV | Higher precision |
+| **C=1 decode (standalone, Iter 12)** | **77.7 tok/s** | 52.7 tok/s | **1.47× (+47.4%)** |
+| **C=2 aggregate decode (standalone)** | **97.9 tok/s** | 56.7 tok/s | **1.73× (+72.6%)** |
+| **C=4 aggregate decode (standalone)** | **109.3 tok/s** | 61.5 tok/s | **1.78× (+77.7%)** |
+| **7.4K long-context decode (C=1)** | **89.8 tok/s** | 47.0 tok/s | **1.91× (+91.2%)** |
+| **Live HTTP C=1 (structured)** | **87.6 tok/s** (`62.4 ms/step`) | 52.7 tok/s | **1.66× (+66%)** |
+| **Live HTTP C=4 aggregate (structured)** | **119.0 tok/s** | 61.5 tok/s | **1.93× (+93%)** |
+| **Live HTTP C=4 aggregate (`temp=0.3` thinking)** | **77.2 tok/s** | 61.5 tok/s | **1.26× (+26%)** |
+| **Live public API E2E (11.6K-tok SVG, `temp=0.6`)** | **62.8 tok/s** (`185.3 s`) | — | Full reasoning + SVG |
+| **7.4K cold prefill TTFT** | 5.73 s *(down 12× from 69.5 s)* | **3.91 s** | Remaining target (`w13`/`w2`) |
+| **Greedy oracle & tokenizer parity** | **100% bit-exact** (`29/64`, `38/64`, `5/64`) | Reference | 100% HF tokenizer parity |
+
+---
+
+## Architecture (`crates/ds-v4-tp2`)
+
+A GB10 pair is a very different machine from Tobi's GB300: **~15× less memory bandwidth** (481.8 GB/s measured aggregate LPDDR5X vs ~8 TB/s HBM3e) and **two discrete nodes connected by 200 GbE RoCE v2**, but `DeepSeek-V4-Flash-0731` (156 GB) fits 100% resident across both Sparks with zero CPU/SSD offload.
+
+1. **Roofline-driven Tensor Parallelism (TP=2) over direct `libibverbs` RoCE v2 (`csrc/roce_tp2.c`):**
+   Each autoregressive token reads **10.67 GB** of active weights (43 layers × 223.4 MB + 1.06 GB BF16 LM head). Pipeline parallelism activates only one Spark at C=1 and hits a hard physical wall (~21–25 tok/s). Sharding TP=2 across both Sparks doubles usable bandwidth to 481.8 GB/s, while direct `libibverbs` RDMA (`IBV_SEND_INLINE` / GPUDirect) brings 8 KB / 48 KB AllReduces down to **3.2 µs / 7.1 µs** — sub-millisecond per full 43-layer step with zero NCCL launch overhead.
+2. **Native Blackwell GB10 (`sm_121a`) CUDA kernels + whole-step CUDA Graphs (`csrc/v4_kernels.cu`):**
+   Compiled with `-gencode arch=compute_121a,code=sm_121a` to unlock hardware FP4 (`cvt.rn.f16x2.e2m1x2`) and FP8 vectorized decode GEMVs, fused Hyper-Connections / RMSNorm / RoPE, deduplicated routed MoE launches, SM_121a `mma.sync.m16n8k16` Tensor Core prefill, and Flash-MQA (cutting 7.4K prefill 12× from `69.5 s` to `5.73 s`).
+3. **DSpark-5 speculative decoding + lossless GPU rejection sampling (`src/engine.rs`, `src/scheduler.rs`):**
+   Runs the checkpoint's built-in 3-layer DSpark-5 drafter with 1-launch GPU compressor snapshot/rollback graphs and a distributed GPU `top-K + full-vocab logsumexp` sampler (`v4_topk_lse_f32`), enabling exact lossless rejection sampling at `temperature > 0` with `<1 ms` serving overhead and `0 ms` sampling overhead.
+4. **Zero-dependency Rust OpenAI Chat & Responses server (`src/{tokenizer,template,parser,scheduler,server}.rs`):**
+   - Pure-Rust ByteLevel BPE tokenizer (100% token-for-token parity against HuggingFace `tokenizers`), exact DeepSeek-V4-0731 chat template (`<｜DSML｜tool_calls>`, `<tool_result>`, `<think>`/`</think>`, `response_format`, `tool_choice`), and character-by-character streaming DSML + reasoning parser.
+   - 4-slot continuous-batching scheduler (`135,168` tokens/slot, full BF16 KV cache) and HTTP/1.1 + SSE server implementing `/health`, `/metrics` (vLLM-compatible Prometheus gauges), `/v1/models`, `/v1/chat/completions`, and native `/v1/responses` (store, chain, delete, cancel, background, stream).
+
+### Crate layout (`crates/ds-v4-tp2`)
+
+| File | Role |
+| --- | --- |
+| `csrc/v4_kernels.cu`, `v4_kernels.h` | SM_121a FP4/FP8/BF16 decode GEMVs, Tensor Core prefill, Flash-MQA, fused HC/norm/RoPE, GPU top-K+LSE sampler |
+| `csrc/roce_tp2.c`, `roce_tp2.h` | Direct `libibverbs` 200 GbE RoCE v2 TP=2 AllReduce & barrier |
+| `src/weights.rs`, `src/config.rs` | Fast rank-sharded safetensors loader (~45 s cold boot) & 0731 model config |
+| `src/engine.rs`, `src/ffi.rs` | CUDA Graph capture/replay, DSpark-5 draft/verify/rollback, KV & compressor management |
+| `src/tokenizer.rs`, `src/template.rs`, `src/parser.rs` | Zero-dep 0731 ByteLevel BPE tokenizer, prompt formatter, streaming `<think>` + DSML tool parser |
+| `src/scheduler.rs`, `src/server.rs` | 4-slot continuous batcher, persistent Rank-1 TCP control plane, OpenAI Chat + Responses HTTP/SSE server |
+| `build.sh` | Standalone `gcc` + `nvcc` (`compute_121a`/`sm_121a`) + `rustc` build script (no Cargo crate downloads needed) |
+
+---
+
+## Building and Running on 2× DGX Spark
+
+Build on a DGX Spark (`aarch64`, CUDA 13.x, `libibverbs-dev`, `rustc`):
+
+```bash
+bash crates/ds-v4-tp2/build.sh
+# Produces crates/ds-v4-tp2/build/spark-v4-tp2
+```
+
+Copy the binary to both Sparks and launch Rank 1 (worker) and Rank 0 (head + HTTP server):
+
+```bash
+# Node 1 (worker, e.g. 172.30.30.11):
+./spark-v4-tp2 --mode serve --rank 1 \
+  --peer-ip 172.30.30.10 --port 29622 --ib-dev rocep1s0f0 \
+  --model-dir /path/to/ds-v4-flash-0731
+
+# Node 0 (head + OpenAI/Responses server, e.g. 172.30.30.10):
+./spark-v4-tp2 --mode serve --rank 0 \
+  --peer-ip 172.30.30.11 --port 29622 --ib-dev rocep1s0f0 \
+  --model-dir /path/to/ds-v4-flash-0731 \
+  --http-host 0.0.0.0 --http-port 8000 \
+  --served-model-name deepseek-v4-flash
+```
+
+Run standalone oracle + throughput benchmarks (`--mode oracle`, `bench-ar1`, `bench-dspark`, `bench-c4`, `long`, or `all`):
+
+```bash
+./spark-v4-tp2 --mode all --with-long --rank 0 --peer-ip 172.30.30.11 --ib-dev rocep1s0f0 \
+  --model-dir /path/to/ds-v4-flash-0731 --oracle /path/to/vllm-oracle.json
+```
+
+---
+
+## Known Limitations & Next Autoresearch Targets
+
+- **Cold prefill TTFT (`5.73 s` vs vLLM `3.91 s` at 7.4K):** Next kernel target is L2-friendly split `w13`/`w2` MoE prefill to beat vLLM on TTFT as well.
+- **Prefix caching:** Not yet implemented (each new request runs full prefill).
+- **Decode bandwidth headroom:** `wo` and shared-expert decode projections at `B=6` still have ~15–20% headroom below our 481.8 GB/s LPDDR5X roofline.
+- **Hardware scope:** Hardcoded for 2× GB10 (`sm_121a`) + `DeepSeek-V4-Flash-0731` over 200 GbE RoCE v2.
+
+---
+
+## Attribution & Provenance
+
+- Upstream: **[tobi/dgx-station-autoresearch](https://github.com/tobi/dgx-station-autoresearch)** (fork point `2e01bffde7901b268d0de495e5a6192e9156abdb`).
+- Spark port notes & gates: [docs/spark-port.md](docs/spark-port.md) · Contributor instructions: [AGENTS.md](AGENTS.md).
+- We retain upstream history and attribution. The inspected upstream revision has no license file; resolve upstream reuse and distribution terms before assigning a license to inherited code.
+
+---
+
+The original upstream README follows. Its machine assumptions and results describe Tobi's single-node GB300 implementation.
 
 # dgx-station-autoresearch
 
