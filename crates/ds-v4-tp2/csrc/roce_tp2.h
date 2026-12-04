@@ -30,6 +30,10 @@ int roce_exchange_small(RoceCtx* ctx, const void* tx_src, void* rx_dst, size_t b
 // Lightweight synchronization barrier between rank 0 and rank 1.
 int roce_barrier(RoceCtx* ctx);
 
+// Blocking TCP control channel between rank 0 and rank 1 (0% CPU when idle).
+int roce_ctrl_send(RoceCtx* ctx, const void* buf, size_t bytes);
+int roce_ctrl_recv(RoceCtx* ctx, void* buf, size_t bytes);
+
 void roce_destroy(RoceCtx* ctx);
 
 #ifdef __cplusplus

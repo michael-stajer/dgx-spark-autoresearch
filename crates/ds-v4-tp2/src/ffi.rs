@@ -11,6 +11,8 @@ extern "C" {
     pub fn roce_exchange_bytes(ctx: RoceCtx, bytes: usize) -> c_int;
     pub fn roce_exchange_small(ctx: RoceCtx, tx_src: *const c_void, rx_dst: *mut c_void, bytes: usize) -> c_int;
     pub fn roce_barrier(ctx: RoceCtx) -> c_int;
+    pub fn roce_ctrl_send(ctx: RoceCtx, buf: *const c_void, bytes: usize) -> c_int;
+    pub fn roce_ctrl_recv(ctx: RoceCtx, buf: *mut c_void, bytes: usize) -> c_int;
     pub fn roce_destroy(ctx: RoceCtx);
 
     pub fn v4_cuda_set_device(dev: c_int) -> c_int;
@@ -180,5 +182,10 @@ extern "C" {
         blk: c_int, step_in_blk: c_int, b_seq: c_int,
         d_max_val: *mut f32, d_max_idx: *mut i32,
         local_vocab: c_int, rank: c_int, stream: CudaStream,
+    );
+    pub fn v4_topk_lse_f32(
+        d_logits: *const f32, d_inv_temps: *const f32,
+        d_top_vals: *mut f32, d_top_idxs: *mut i32, d_lse: *mut f32,
+        b: c_int, local_vocab: c_int, k: c_int, stream: CudaStream,
     );
 }

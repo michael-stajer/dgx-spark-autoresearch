@@ -11,7 +11,7 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let nvcc = env::var("NVCC").unwrap_or_else(|_| "/usr/local/cuda/bin/nvcc".to_string());
     let cc = env::var("CC").unwrap_or_else(|_| "gcc".to_string());
-    let arch = env::var("CUDA_ARCH").unwrap_or_else(|_| "sm_121".to_string());
+    let arch = env::var("CUDA_ARCH").unwrap_or_else(|_| "sm_121a".to_string());
 
     let roce_obj = out_dir.join("roce_tp2.o");
     let status = Command::new(&cc)
@@ -38,7 +38,8 @@ fn main() {
             "--use_fast_math",
             "-std=c++17",
             "-lineinfo",
-            &format!("-arch={}", arch),
+            "-gencode",
+            &format!("arch=compute_{},code={}", arch.trim_start_matches("sm_"), arch),
             "-Xcompiler",
             "-fPIC,-O3",
             "-I",

@@ -2,8 +2,10 @@
 
 #include <arpa/inet.h>
 #include <cuda_runtime.h>
+#include <errno.h>
 #include <infiniband/verbs.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +26,7 @@ typedef struct {
 
 struct RoceCtx {
     int rank;
+    int ctrl_fd;
     struct ibv_context* ctx;
     struct ibv_pd* pd;
     struct ibv_cq* cq;
@@ -65,7 +68,7 @@ static int find_roce_v2_ipv4_gid(struct ibv_context* ctx, const char* dev_name, 
     return -1;
 }
 
-static int tcp_exchange(int rank, const char* peer_ip, int port, const QPInfo* local, QPInfo* remote) {
+static int tcp_exchange(int rank, const char* peer_ip, int port, const QPInfo* local, QPInfo* remote, int* out_fd) {
     int fd = -1;
     if (rank == 0) {
         int srv = socket(AF_INET, SOCK_STREAM, 0);
@@ -104,6 +107,8 @@ static int tcp_exchange(int rank, const char* peer_ip, int port, const QPInfo* l
         fprintf(stderr, "[roce] rank %d failed TCP handshake on port %d\n", rank, port);
         return -1;
     }
+    int nodelay = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
     if (write(fd, local, sizeof(QPInfo)) != (ssize_t)sizeof(QPInfo)) {
         close(fd);
         return -1;
@@ -114,7 +119,7 @@ static int tcp_exchange(int rank, const char* peer_ip, int port, const QPInfo* l
         if (n <= 0) { close(fd); return -1; }
         got += (size_t)n;
     }
-    close(fd);
+    *out_fd = fd;
     return 0;
 }
 
@@ -232,7 +237,8 @@ RoceCtx* roce_init(int rank, const char* peer_ip, int tcp_port, const char* dev_
     local.vaddr = (uint64_t)(uintptr_t)h_rx;
     ibv_query_gid(ctx, port, gid_idx, &local.gid);
 
-    if (tcp_exchange(rank, peer_ip, tcp_port, &local, &remote) != 0) {
+    int ctrl_fd = -1;
+    if (tcp_exchange(rank, peer_ip, tcp_port, &local, &remote, &ctrl_fd) != 0) {
         return NULL;
     }
 
@@ -275,6 +281,7 @@ RoceCtx* roce_init(int rank, const char* peer_ip, int tcp_port, const char* dev_
 
     RoceCtx* rc = (RoceCtx*)calloc(1, sizeof(RoceCtx));
     rc->rank = rank;
+    rc->ctrl_fd = ctrl_fd;
     rc->ctx = ctx;
     rc->pd = pd;
     rc->cq = cq;
@@ -365,8 +372,39 @@ int roce_barrier(RoceCtx* ctx) {
     return roce_exchange_small(ctx, &tx, &rx, sizeof(tx));
 }
 
+int roce_ctrl_send(RoceCtx* ctx, const void* buf, size_t bytes) {
+    const char* p = (const char*)buf;
+    size_t sent = 0;
+    while (sent < bytes) {
+        ssize_t n = write(ctx->ctrl_fd, p + sent, bytes - sent);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
+int roce_ctrl_recv(RoceCtx* ctx, void* buf, size_t bytes) {
+    char* p = (char*)buf;
+    size_t got = 0;
+    while (got < bytes) {
+        ssize_t n = read(ctx->ctrl_fd, p + got, bytes - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        got += (size_t)n;
+    }
+    return 0;
+}
+
 void roce_destroy(RoceCtx* ctx) {
     if (!ctx) return;
+    if (ctx->ctrl_fd >= 0) close(ctx->ctrl_fd);
     if (ctx->qp) ibv_destroy_qp(ctx->qp);
     if (ctx->mr_tx) ibv_dereg_mr(ctx->mr_tx);
     if (ctx->mr_rx) ibv_dereg_mr(ctx->mr_rx);

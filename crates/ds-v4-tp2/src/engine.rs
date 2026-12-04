@@ -73,6 +73,12 @@ pub struct Engine {
     pub d_logits: DevBuf,
     pub d_max_val: DevBuf,
     pub d_max_idx: DevBuf,
+    pub d_inv_temps: DevBuf,
+    pub d_top_vals: DevBuf,
+    pub d_top_idxs: DevBuf,
+    pub d_lse: DevBuf,
+    pub max_seqs: usize,
+    pub max_seq_len: usize,
     pub d_draft_pos: DevBuf,
     pub d_main_pos: DevBuf,
     pub d_draft_seq_ids: DevBuf,
@@ -86,6 +92,14 @@ pub struct Engine {
     pub rollback_graphs: RefCell<HashMap<usize, V4CudaGraphExec>>,
     pub mtp_kv_graphs: RefCell<HashMap<usize, V4CudaGraphExec>>,
     pub use_graphs: bool,
+}
+
+pub const TOPK_K: usize = 64;
+
+#[derive(Clone, Debug)]
+pub struct TopKRow {
+    pub lse: f32,
+    pub items: Vec<(i32, f32)>,
 }
 
 impl Drop for Engine {
@@ -260,9 +274,15 @@ impl Engine {
             d_exp_inter: DevBuf::alloc(max_batch * cfg.n_activated_experts * inter_loc * 2)?,
             d_main_hidden: DevBuf::alloc(max_batch * 3 * cfg.dim * 2)?,
             d_main_x: DevBuf::alloc(max_batch * cfg.dim * 2)?,
-            d_logits: DevBuf::alloc((max_seqs * cfg.dspark_block_size).max(32) * local_vocab * 4)?,
+            d_logits: DevBuf::alloc((max_seqs * (cfg.dspark_block_size + 1)).max(32) * local_vocab * 4)?,
             d_max_val: DevBuf::alloc(max_batch * 4)?,
             d_max_idx: DevBuf::alloc(max_batch * 4)?,
+            d_inv_temps: DevBuf::alloc(32 * 4)?,
+            d_top_vals: DevBuf::alloc(32 * TOPK_K * 4)?,
+            d_top_idxs: DevBuf::alloc(32 * TOPK_K * 4)?,
+            d_lse: DevBuf::alloc(32 * 4)?,
+            max_seqs,
+            max_seq_len,
             d_draft_pos: DevBuf::alloc(max_seqs * cfg.dspark_block_size * 4)?,
             d_main_pos: DevBuf::alloc(max_seqs * 4)?,
             d_draft_seq_ids: DevBuf::alloc(max_seqs * 4)?,
@@ -380,6 +400,130 @@ impl Engine {
         }
         unsafe { v4_cuda_stream_sync(self.stream) };
         Ok(())
+    }
+
+    pub fn reset_seq_cache(&self, seq_id: usize) -> Result<(), String> {
+        assert!(seq_id < self.max_seqs);
+        for kv in &self.main_kv {
+            if let Some(st) = &kv.comp_kv_state {
+                let per_seq = st.bytes / self.max_seqs;
+                unsafe {
+                    v4_cuda_memset_async(
+                        (st.ptr as *mut u8).add(seq_id * per_seq) as *mut c_void,
+                        0, per_seq, self.stream,
+                    );
+                }
+            }
+            if let Some(sc) = &kv.comp_sc_state {
+                let per_seq = sc.bytes / self.max_seqs;
+                let neg_inf = vec![f32::NEG_INFINITY; per_seq / 4];
+                sc.copy_h2d(seq_id * per_seq, unsafe {
+                    std::slice::from_raw_parts(neg_inf.as_ptr() as *const u8, per_seq)
+                })?;
+            }
+        }
+        for kv in &self.mtp_kv {
+            let per_seq = kv.kv_cache.bytes / self.max_seqs;
+            unsafe {
+                v4_cuda_memset_async(
+                    (kv.kv_cache.ptr as *mut u8).add(seq_id * per_seq) as *mut c_void,
+                    0, per_seq, self.stream,
+                );
+            }
+        }
+        unsafe { v4_cuda_stream_sync(self.stream) };
+        Ok(())
+    }
+
+    pub fn ctrl_send(&self, data: &[u8]) -> Result<(), String> {
+        let rc = unsafe { roce_ctrl_send(self.roce, data.as_ptr() as *const c_void, data.len()) };
+        if rc != 0 { return Err("roce_ctrl_send failed".into()); }
+        Ok(())
+    }
+
+    pub fn ctrl_recv(&self, buf: &mut [u8]) -> Result<(), String> {
+        let rc = unsafe { roce_ctrl_recv(self.roce, buf.as_mut_ptr() as *mut c_void, buf.len()) };
+        if rc != 0 { return Err("roce_ctrl_recv failed".into()); }
+        Ok(())
+    }
+
+    pub fn extract_topk_lse(&self, n: usize, inv_temps: &[f32]) -> Vec<TopKRow> {
+        assert!(n > 0 && n <= 32 && inv_temps.len() == n);
+        let local_vocab = self.cfg.vocab_size / 2;
+        unsafe {
+            v4_cuda_memcpy_h2d_async_staged(
+                self.d_inv_temps.ptr,
+                inv_temps.as_ptr() as *const c_void,
+                n * 4,
+                self.stream,
+            );
+            v4_topk_lse_f32(
+                self.d_logits.ptr as *const f32,
+                self.d_inv_temps.ptr as *const f32,
+                self.d_top_vals.ptr as *mut f32,
+                self.d_top_idxs.ptr as *mut i32,
+                self.d_lse.ptr as *mut f32,
+                n as c_int,
+                local_vocab as c_int,
+                TOPK_K as c_int,
+                self.stream,
+            );
+            v4_cuda_stream_sync(self.stream);
+        }
+        let mut h_vals = vec![0.0f32; n * TOPK_K];
+        let mut h_idxs = vec![0i32; n * TOPK_K];
+        let mut h_lse = vec![0.0f32; n];
+        unsafe {
+            v4_cuda_memcpy_d2h(h_vals.as_mut_ptr() as *mut c_void, self.d_top_vals.ptr, n * TOPK_K * 4);
+            v4_cuda_memcpy_d2h(h_idxs.as_mut_ptr() as *mut c_void, self.d_top_idxs.ptr, n * TOPK_K * 4);
+            v4_cuda_memcpy_d2h(h_lse.as_mut_ptr() as *mut c_void, self.d_lse.ptr, n * 4);
+        }
+        let offset = (self.rank * local_vocab) as i32;
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct TopKWire {
+            lse: f32,
+            vals: [f32; TOPK_K],
+            idxs: [i32; TOPK_K],
+        }
+        let mut tx = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut vals = [f32::NEG_INFINITY; TOPK_K];
+            let mut idxs = [-1i32; TOPK_K];
+            for k in 0..TOPK_K {
+                vals[k] = h_vals[i * TOPK_K + k];
+                let idx = h_idxs[i * TOPK_K + k];
+                idxs[k] = if idx >= 0 { idx + offset } else { -1 };
+            }
+            tx.push(TopKWire { lse: h_lse[i], vals, idxs });
+        }
+        let mut rx = vec![TopKWire { lse: f32::NEG_INFINITY, vals: [f32::NEG_INFINITY; TOPK_K], idxs: [-1; TOPK_K] }; n];
+        let rc = unsafe {
+            roce_exchange_small(
+                self.roce,
+                tx.as_ptr() as *const c_void,
+                rx.as_mut_ptr() as *mut c_void,
+                n * std::mem::size_of::<TopKWire>(),
+            )
+        };
+        assert_eq!(rc, 0, "roce_exchange_small topk_lse failed");
+
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let a = tx[i].lse;
+            let b = rx[i].lse;
+            let m = a.max(b);
+            let lse = if m.is_finite() { m + ((a - m).exp() + (b - m).exp()).ln() } else { m };
+            let mut merged: Vec<(i32, f32)> = Vec::with_capacity(TOPK_K * 2);
+            for k in 0..TOPK_K {
+                if tx[i].idxs[k] >= 0 { merged.push((tx[i].idxs[k], tx[i].vals[k])); }
+                if rx[i].idxs[k] >= 0 { merged.push((rx[i].idxs[k], rx[i].vals[k])); }
+            }
+            merged.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap_or(std::cmp::Ordering::Equal));
+            merged.truncate(TOPK_K);
+            out.push(TopKRow { lse, items: merged });
+        }
+        out
     }
 
     #[inline]
@@ -681,9 +825,10 @@ impl Engine {
                 b as c_int, cfg.dim as c_int, cfg.hc_mult as c_int,
                 cfg.norm_eps, cfg.hc_eps, self.stream,
             );
+            let logits_ptr = if b <= 32 { self.d_logits.ptr as *mut f32 } else { std::ptr::null_mut() };
             v4_bf16_lm_head(
                 self.d_x_norm.ptr, self.weights.head.ptr,
-                std::ptr::null_mut(),
+                logits_ptr,
                 self.d_max_val.ptr as *mut f32,
                 self.d_max_idx.ptr as *mut i32,
                 b as c_int, (cfg.vocab_size / 2) as c_int, cfg.dim as c_int, self.stream,
@@ -1029,9 +1174,10 @@ impl Engine {
                 b_head as c_int, cfg.dim as c_int, cfg.hc_mult as c_int,
                 cfg.norm_eps, cfg.hc_eps, self.stream,
             );
+            let logits_ptr = if b_head <= 32 { self.d_logits.ptr as *mut f32 } else { std::ptr::null_mut() };
             v4_bf16_lm_head(
                 self.d_x_norm.ptr, self.weights.head.ptr,
-                std::ptr::null_mut(),
+                logits_ptr,
                 self.d_max_val.ptr as *mut f32,
                 self.d_max_idx.ptr as *mut i32,
                 b_head as c_int, (cfg.vocab_size / 2) as c_int, cfg.dim as c_int, self.stream,

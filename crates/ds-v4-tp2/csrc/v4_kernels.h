@@ -267,6 +267,12 @@ void v4_dspark_markov_add_argmax_batch(
     int32_t* d_max_idx,         // [B_seq] I32
     int local_vocab, int rank, cudaStream_t stream);
 
+// Exact temperature-scaled full-vocab logsumexp + top-K (K <= 64) extraction from FP32 logits.
+void v4_topk_lse_f32(
+    const float* d_logits, const float* d_inv_temps,
+    float* d_top_vals, int32_t* d_top_idxs, float* d_lse,
+    int B, int local_vocab, int K, cudaStream_t stream);
+
 void v4_prealloc_scratch(int max_batch);
 
 #ifdef __cplusplus

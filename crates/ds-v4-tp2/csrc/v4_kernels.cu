@@ -4202,6 +4202,156 @@ extern "C" void v4_dspark_markov_add_argmax_batch(
         g_lm_blk_val, g_lm_blk_idx, d_max_val, d_max_idx, grid);
 }
 
+__global__ void topk_lse_f32_kernel(
+    const float* __restrict__ logits,
+    const float* __restrict__ inv_temps,
+    float* __restrict__ top_vals,
+    int32_t* __restrict__ top_idxs,
+    float* __restrict__ lse_out,
+    int local_vocab, int K
+) {
+    int b = blockIdx.x;
+    int tid = threadIdx.x;
+    int wid = tid >> 5;
+    int lane = tid & 31;
+    const float* row = logits + (size_t)b * local_vocab;
+    float inv_t = inv_temps ? inv_temps[b] : 1.0f;
+
+    __shared__ float sm_w[8];
+    __shared__ float sm_row_max;
+    __shared__ float sm_prev_cut;
+    __shared__ float sm_cut;
+    __shared__ int32_t sm_hist[32];
+    __shared__ int32_t sm_cnt;
+    __shared__ float sm_cval[1024];
+    __shared__ int32_t sm_cidx[1024];
+    __shared__ float sm_bval[8];
+    __shared__ int32_t sm_bidx[8];
+
+    // Pass 1: exact row max (scaled)
+    float lmax = -FLT_MAX;
+    for (int i = tid; i < local_vocab; i += 256) {
+        float v = row[i] * inv_t;
+        if (v > lmax) lmax = v;
+    }
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        float ov = __shfl_down_sync(0xffffffff, lmax, off);
+        if (ov > lmax) lmax = ov;
+    }
+    if (lane == 0) sm_w[wid] = lmax;
+    __syncthreads();
+    if (tid == 0) {
+        float m = sm_w[0];
+        for (int w = 1; w < 8; ++w) if (sm_w[w] > m) m = sm_w[w];
+        sm_row_max = m;
+        sm_cnt = 0;
+    }
+    if (tid < 32) sm_hist[tid] = 0;
+    __syncthreads();
+    float rmax = sm_row_max;
+
+    // Pass 2: exact sum_exp + 32-bin histogram over [rmax - 24, rmax]
+    float lsum = 0.0f;
+    for (int i = tid; i < local_vocab; i += 256) {
+        float d = row[i] * inv_t - rmax;
+        if (d > -80.0f) lsum += expf(d);
+        if (d >= -24.0f) {
+            int bin = (int)(-d * (32.0f / 24.0f));
+            if (bin < 0) bin = 0;
+            if (bin > 31) bin = 31;
+            atomicAdd(&sm_hist[bin], 1);
+        }
+    }
+    lsum = warp_reduce_sum(lsum);
+    if (lane == 0) sm_w[wid] = lsum;
+    __syncthreads();
+    if (tid == 0) {
+        float s = 0.0f;
+        for (int w = 0; w < 8; ++w) s += sm_w[w];
+        lse_out[b] = rmax + logf(fmaxf(s, 1e-30f));
+
+        int cum = 0;
+        int cut_bin = 31;
+        for (int bin = 0; bin < 32; ++bin) {
+            cum += sm_hist[bin];
+            if (cum >= K) { cut_bin = bin; break; }
+        }
+        sm_prev_cut = (cut_bin == 0) ? (rmax + 1.0f) : (rmax - (float)cut_bin * 0.75f);
+        sm_cut = (cum >= K) ? (rmax - (float)(cut_bin + 1) * 0.75f - 1e-4f) : (-FLT_MAX);
+    }
+    __syncthreads();
+    float prev_cut = sm_prev_cut;
+    float cut = sm_cut;
+
+    // Pass 3a: collect strictly above prev_cut (guaranteed < K items!)
+    for (int i = tid; i < local_vocab; i += 256) {
+        float v = row[i] * inv_t;
+        if (v > prev_cut) {
+            int pos = atomicAdd(&sm_cnt, 1);
+            if (pos < 1024) { sm_cval[pos] = v; sm_cidx[pos] = i; }
+        }
+    }
+    __syncthreads();
+
+    // Pass 3b: collect [cut, prev_cut] up to 1024 candidates
+    for (int i = tid; i < local_vocab; i += 256) {
+        float v = row[i] * inv_t;
+        if (v >= cut && v <= prev_cut) {
+            int pos = atomicAdd(&sm_cnt, 1);
+            if (pos < 1024) { sm_cval[pos] = v; sm_cidx[pos] = i; }
+        }
+    }
+    __syncthreads();
+
+    int n_cand = sm_cnt;
+    if (n_cand > 1024) n_cand = 1024;
+
+    // Pass 4: K iterations of parallel block argmax over sm_cval[0..n_cand]
+    float* out_v = top_vals + (size_t)b * K;
+    int32_t* out_i = top_idxs + (size_t)b * K;
+    for (int j = 0; j < K; ++j) {
+        float bv = -FLT_MAX;
+        int32_t bpos = -1;
+        for (int p = tid; p < n_cand; p += 256) {
+            float v = sm_cval[p];
+            if (v > bv) { bv = v; bpos = p; }
+        }
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) {
+            float ov = __shfl_down_sync(0xffffffff, bv, off);
+            int32_t op = __shfl_down_sync(0xffffffff, bpos, off);
+            if (ov > bv) { bv = ov; bpos = op; }
+        }
+        if (lane == 0) { sm_bval[wid] = bv; sm_bidx[wid] = bpos; }
+        __syncthreads();
+        if (tid == 0) {
+            float best_v = sm_bval[0];
+            int32_t best_p = sm_bidx[0];
+            for (int w = 1; w < 8; ++w) {
+                if (sm_bval[w] > best_v) { best_v = sm_bval[w]; best_p = sm_bidx[w]; }
+            }
+            if (best_p >= 0) {
+                out_v[j] = best_v;
+                out_i[j] = sm_cidx[best_p];
+                sm_cval[best_p] = -FLT_MAX;
+            } else {
+                out_v[j] = -FLT_MAX;
+                out_i[j] = -1;
+            }
+        }
+        __syncthreads();
+    }
+}
+
+extern "C" void v4_topk_lse_f32(
+    const float* d_logits, const float* d_inv_temps,
+    float* d_top_vals, int32_t* d_top_idxs, float* d_lse,
+    int B, int local_vocab, int K, cudaStream_t stream) {
+    if (B <= 0 || K <= 0) return;
+    topk_lse_f32_kernel<<<B, 256, 0, stream>>>(d_logits, d_inv_temps, d_top_vals, d_top_idxs, d_lse, local_vocab, K);
+}
+
 extern "C" void v4_prealloc_scratch(int max_batch) {
     (void)max_batch;
     ensure_hc_scratch();
