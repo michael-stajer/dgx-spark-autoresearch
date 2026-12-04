@@ -2,11 +2,18 @@ mod config;
 mod engine;
 mod ffi;
 mod json;
+mod parser;
+mod scheduler;
+mod server;
+mod template;
+mod tokenizer;
 mod weights;
 
 use std::env;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread;
 use std::time::Instant;
 
 use config::ModelConfig;
@@ -289,7 +296,8 @@ fn main() {
     let mode = parse_arg(&args, "--mode", "all");
     let oracle_path = parse_arg(&args, "--oracle", "/home/michaelstajer/spark-models/tp2-autoresearch/vllm-oracle.json");
     let max_new: usize = parse_arg(&args, "--max-new", "128").parse().unwrap();
-    let max_seq_len: usize = parse_arg(&args, "--max-seq-len", "8192").parse().unwrap();
+    let default_max_seq = if mode == "serve" { "135168" } else { "8192" };
+    let max_seq_len: usize = parse_arg(&args, "--max-seq-len", default_max_seq).parse().unwrap();
     let load_mtp = !has_flag(&args, "--no-mtp");
     let profile = has_flag(&args, "--profile");
     let with_long = has_flag(&args, "--with-long");
@@ -297,6 +305,47 @@ fn main() {
     let cfg = ModelConfig::load(&model_dir).expect("failed to load config.json");
     let weights = ModelWeights::load(&model_dir, &cfg, rank, load_mtp).expect("failed to load weights");
     let mut eng = Engine::new(cfg, weights, rank, &peer_ip, tcp_port, &ib_dev, 4, max_seq_len).expect("failed to init engine");
+
+    if mode == "serve" {
+        if rank == 1 {
+            if let Err(e) = scheduler::run_rank1_worker(&eng) {
+                eprintln!("[worker] fatal error: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        let tok = Arc::new(tokenizer::Tokenizer::load(&model_dir).expect("failed to load tokenizer.json"));
+        let eos_id = tok.eos_id;
+        let http_host = parse_arg(&args, "--http-host", "0.0.0.0");
+        let http_port: u16 = parse_arg(&args, "--http-port", "8000").parse().unwrap();
+        let served_model = parse_arg(&args, "--served-model-name", "deepseek-v4-flash");
+        let api_key = {
+            let cli_key = parse_arg(&args, "--api-key", "");
+            if !cli_key.is_empty() { cli_key } else { env::var("DSV4_API_KEY").unwrap_or_default() }
+        };
+        let default_thinking = !has_flag(&args, "--no-default-thinking");
+
+        let sched_handle = scheduler::SchedulerHandle::new(max_seq_len);
+        let server_cfg = server::ServerConfig {
+            host: http_host,
+            port: http_port,
+            served_model,
+            api_key,
+            default_thinking,
+        };
+        let app_state = server::AppState::new(server_cfg, tok, sched_handle.clone());
+
+        // Spawn HTTP server in background thread while Rank 0 main thread owns CUDA Engine!
+        thread::spawn(move || {
+            if let Err(e) = server::run_http_server(app_state) {
+                eprintln!("[server] fatal error: {e}");
+                std::process::exit(1);
+            }
+        });
+
+        scheduler::run_rank0_scheduler(&eng, sched_handle, eos_id);
+        return;
+    }
 
     let oracle_txt = fs::read_to_string(&oracle_path).expect("failed to read oracle json");
     let oracle_json = parse_json(&oracle_txt).expect("bad oracle json");

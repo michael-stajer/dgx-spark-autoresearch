@@ -539,6 +539,7 @@ __global__ void __launch_bounds__(64, 8) hc_mix_mma_prefill_kernel(
             uint4 val = (gm < B) ? __ldg(reinterpret_cast<const uint4*>(h_in + (size_t)gm * n_flat + k_start + k_sub + (xv << 3)))
                                  : make_uint4(0, 0, 0, 0);
             *reinterpret_cast<uint4*>(&sm_x[xm][xv << 3]) = val;
+            float sq = 0.0f;
             if (gm < B) {
                 const __nv_bfloat162* xb = reinterpret_cast<const __nv_bfloat162*>(&val);
                 __nv_bfloat162 s0 = __hmul2(xb[0], xb[0]);
@@ -547,13 +548,13 @@ __global__ void __launch_bounds__(64, 8) hc_mix_mma_prefill_kernel(
                 s1 = __hfma2(xb[3], xb[3], s1);
                 float2 f0 = __bfloat1622float2(s0);
                 float2 f1 = __bfloat1622float2(s1);
-                float sq = f0.x + f0.y + f1.x + f1.y;
-                // 8 threads per xm -> warp-shuffle reduce across 8 consecutive lanes (xv = 0..7)!
-                sq += __shfl_down_sync(0xffffffff, sq, 4);
-                sq += __shfl_down_sync(0xffffffff, sq, 2);
-                sq += __shfl_down_sync(0xffffffff, sq, 1);
-                if (xv == 0) sm_sq[xm] += sq;
+                sq = f0.x + f0.y + f1.x + f1.y;
             }
+            // All 32 lanes must participate in __shfl_down_sync on SM_121 (even when B % 32 != 0)!
+            sq += __shfl_down_sync(0xffffffff, sq, 4);
+            sq += __shfl_down_sync(0xffffffff, sq, 2);
+            sq += __shfl_down_sync(0xffffffff, sq, 1);
+            if (gm < B && xv == 0) sm_sq[xm] += sq;
         }
         __syncthreads();
 
