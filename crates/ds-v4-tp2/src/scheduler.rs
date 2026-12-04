@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::engine::{Engine, TopKRow};
 use crate::ffi;
@@ -358,6 +358,9 @@ struct ActiveSlot {
     cur_tok: i32,
     main_last_pos: i32,
     generated: usize,
+    steps: usize,
+    t_start: Instant,
+    t_prefill_done: Option<Instant>,
     params: SamplingParams,
     rng: Rng64,
     tx: Sender<TokenMsg>,
@@ -375,6 +378,7 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
     loop {
         let any_active = slots.iter().any(|s| s.is_some());
         if !any_active {
+            handle.metrics.num_running.store(0, Ordering::Relaxed);
             let mut q = handle.queue.lock().unwrap();
             while q.is_empty() && !handle.shutdown.load(Ordering::Relaxed) {
                 q = handle.cv.wait(q).unwrap();
@@ -414,6 +418,9 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
                             cur_tok: 0,
                             main_last_pos: 0,
                             generated: 0,
+                            steps: 0,
+                            t_start: Instant::now(),
+                            t_prefill_done: None,
                             params: req.params,
                             rng,
                             tx: req.tx,
@@ -472,6 +479,7 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
                             *preds.last().unwrap()
                         };
                         st.prefill_done = true;
+                        st.t_prefill_done = Some(Instant::now());
                         st.cur_tok = first_tok;
                         st.main_last_pos = (total as i32) - 1;
                         st.generated = 1;
@@ -568,6 +576,7 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
 
         for (s, &sid) in active_sids.iter().enumerate() {
             let st = slots[sid].as_mut().unwrap();
+            st.steps += 1;
             let base = s * (blk + 1);
             let p0 = last_pos[s] + 1;
             let mut accepted_toks: Vec<i32> = Vec::with_capacity(blk + 1);
@@ -639,6 +648,15 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
             if dropped {
                 finished_sids.push(sid);
             } else if let Some(reason) = done_reason {
+                let dec_s = st.t_prefill_done.map(|t| t.elapsed().as_secs_f64()).unwrap_or(1e-6).max(1e-6);
+                let ttft_s = st.t_prefill_done.map(|t| t.duration_since(st.t_start).as_secs_f64()).unwrap_or(0.0);
+                let mean_acc = (st.generated.saturating_sub(1)) as f64 / (st.steps.max(1) as f64);
+                let step_ms = (dec_s * 1000.0) / (st.steps.max(1) as f64);
+                let dec_tps = (st.generated.saturating_sub(1)) as f64 / dec_s;
+                eprintln!(
+                    "[sched] slot={sid} pt={} gen={} steps={} mean_acc={mean_acc:.2} step={step_ms:.1}ms ttft={ttft_s:.3}s dec={dec_tps:.1}tok/s reason={reason} temp={:.2}",
+                    st.prompt_ids.len(), st.generated, st.steps, st.params.temperature
+                );
                 let _ = st.tx.send(TokenMsg::Done {
                     finish_reason: reason,
                     prompt_tokens: st.prompt_ids.len(),
@@ -665,5 +683,7 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
         for sid in finished_sids {
             slots[sid] = None;
         }
+        let running_after = slots.iter().filter(|s| s.is_some()).count();
+        handle.metrics.num_running.store(running_after, Ordering::Relaxed);
     }
 }
