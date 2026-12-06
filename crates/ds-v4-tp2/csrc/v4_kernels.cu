@@ -950,10 +950,16 @@ __global__ void __launch_bounds__(128, 8) fp8_b128_bf16x2_kernel(
     for (int m = 0; m < M_TOK; ++m) acc[m] = 0.0f;
 
     int total_vec = K >> 4;
+    // H18: prefetch the next iteration's weight vector and scale byte before this iteration's math.
+    // Same per-output math and accumulate order (bit-identical); only the load issue time moves.
+    uint4 wn = make_uint4(0, 0, 0, 0);
+    uint8_t sn = 0;
+    if (lane < total_vec) { wn = __ldg(w_row + lane); sn = __ldg(s_row + ((lane << 4) >> 7)); }
     for (int v = lane; v < total_vec; v += LANES) {
-        uint4 wv = __ldg(w_row + v);
+        uint4 wv = wn;
         int k0 = v << 4;
-        float sc = ue8m0_to_f32(__ldg(s_row + (k0 >> 7)));
+        float sc = ue8m0_to_f32(sn);
+        if (v + LANES < total_vec) { wn = __ldg(w_row + v + LANES); sn = __ldg(s_row + (((v + LANES) << 4) >> 7)); }
 
         __nv_bfloat162 wb0 = cvt_fp8x2_to_bf16x2((uint16_t)(wv.x & 0xFFFFu));
         __nv_bfloat162 wb1 = cvt_fp8x2_to_bf16x2((uint16_t)(wv.x >> 16));
