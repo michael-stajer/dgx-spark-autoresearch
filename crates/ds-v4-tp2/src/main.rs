@@ -423,8 +423,10 @@ fn main() {
             if rank == 0 {
                 let tok_s = timed_toks as f64 / dec_s;
                 let mean_acc = (gen.len() - 1) as f64 / (steps.max(1) as f64);
+                let mut hsh: u64 = 0xcbf29ce484222325;
+                for &x in &gen { hsh = (hsh ^ (x as u32 as u64)).wrapping_mul(0x100000001b3); }
                 println!(
-                    "[BENCH-DSPARK5 C=1 p={pi}] gen={} steps={steps} mean_acc={mean_acc:.3} oracle_match={exact}/{cmp_n} ttft={ttft:.3}s decode_s={dec_s:.3}s decode_tok_s={tok_s:.2}",
+                    "[BENCH-DSPARK5 C=1 p={pi}] hash={hsh:016x} gen={} steps={steps} mean_acc={mean_acc:.3} oracle_match={exact}/{cmp_n} ttft={ttft:.3}s decode_s={dec_s:.3}s decode_tok_s={tok_s:.2}",
                     gen.len()
                 );
             }
@@ -437,7 +439,7 @@ fn main() {
         for (conc, batch, orc) in [(2usize, &b2, &o2), (4usize, &b4, &o4)] {
             let auto_k = config::draft_k_for_batch(conc, max_k);
             let mut ks: Vec<usize> = vec![max_k];
-            for k in (1..max_k).rev() { ks.push(k); }
+            if std::env::var("DSV4_BENCH_K5_ONLY").is_err() { for k in (1..max_k).rev() { ks.push(k); } }
             let mut reference: Option<Vec<Vec<i32>>> = None;
             for k in ks {
                 // Repeat each config twice; report both so noise is visible.
@@ -446,7 +448,9 @@ fn main() {
                     let par = batch_parity(&gens, orc, reference.as_ref());
                     if rank == 0 {
                         let tag = if k == auto_k { " auto" } else { "" };
-                        println!("[BENCH-DSPARK5 C={conc} k={k}{tag} r={rep}] total={t} steps={s} mean_acc={:.3} agg_decode={:.2} agg_e2e={:.2} |{par}",
+                        let mut hsh: u64 = 0xcbf29ce484222325;
+                        for g in &gens { for &x in g { hsh = (hsh ^ (x as u32 as u64)).wrapping_mul(0x100000001b3); } }
+                        println!("[BENCH-DSPARK5 C={conc} k={k}{tag} r={rep}] hash={hsh:016x} total={t} steps={s} mean_acc={:.3} agg_decode={:.2} agg_e2e={:.2} |{par}",
                             (t - conc) as f64 / (conc * s) as f64, tt_toks as f64 / d, t as f64 / (tt + d));
                     }
                     if reference.is_none() { reference = Some(gens); }
