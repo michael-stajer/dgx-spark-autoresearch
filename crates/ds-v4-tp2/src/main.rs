@@ -231,7 +231,7 @@ fn run_batch_dspark(eng: &mut Engine, prompts: &[Vec<i32>], max_new: usize, draf
             }
         }
         eng.snapshot_compressors();
-        let verified = eng.forward_main(&flat_toks, &flat_pos, &flat_sids, &flat_pos, true, profile && steps == 3);
+        let verified = eng.forward_main(&flat_toks, &flat_pos, &flat_sids, &flat_pos, true, profile && (3..=5).contains(&steps));
         steps += 1;
 
         let mut keep_slots = Vec::new();
@@ -451,6 +451,21 @@ fn main() {
                     }
                     if reference.is_none() { reference = Some(gens); }
                 }
+            }
+        }
+    }
+
+    if load_mtp && mode == "profile" {
+        // H2: per-stage step breakdown at C=1, C=2, C=4 for several draft lengths (3 profiled steps each).
+        let sets: Vec<(usize, Vec<Vec<i32>>)> = vec![
+            (1, vec![prompts[2].clone()]),
+            (2, vec![prompts[0].clone(), prompts[1].clone()]),
+            (4, vec![prompts[0].clone(), prompts[1].clone(), prompts[2].clone(), prompts[1].clone()]),
+        ];
+        for (conc, batch) in &sets {
+            for k in [5usize, 4, 3, 2] {
+                if rank == 0 { eprintln!("[profile-set] C={conc} k={k} rows={}", conc * (k + 1)); }
+                let _ = run_batch_dspark(&mut eng, batch, 48, k, true);
             }
         }
     }
