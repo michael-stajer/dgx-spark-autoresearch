@@ -25,6 +25,7 @@ extern "C" {
     pub fn v4_cuda_memset_async(ptr: *mut c_void, val: c_int, bytes: usize, stream: CudaStream) -> c_int;
     pub fn v4_cuda_stream_create() -> CudaStream;
     pub fn v4_cuda_stream_sync(stream: CudaStream) -> c_int;
+    pub fn v4_l2_prefetch(p: *const c_void, bytes: usize, stream: CudaStream) -> c_int;
     pub fn v4_cuda_stream_begin_capture(stream: CudaStream) -> c_int;
     pub fn v4_cuda_stream_end_capture_instantiate(stream: CudaStream) -> V4CudaGraphExec;
     pub fn v4_cuda_graph_launch(exec: V4CudaGraphExec, stream: CudaStream) -> c_int;

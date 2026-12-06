@@ -164,6 +164,17 @@ cudaStream_t v4_cuda_stream_create(void) {
     return s;
 }
 
+__global__ void l2_prefetch_kernel(const char* p, size_t bytes) {
+    size_t i = ((size_t)blockIdx.x * blockDim.x + threadIdx.x) * 128;
+    size_t step = (size_t)gridDim.x * blockDim.x * 128;
+    for (; i < bytes; i += step) asm volatile("prefetch.global.L2 [%0];" :: "l"(p + i));
+}
+int v4_l2_prefetch(const void* p, size_t bytes, cudaStream_t stream) {
+    if (bytes == 0) return 0;
+    l2_prefetch_kernel<<<16, 256, 0, stream>>>((const char*)p, bytes);
+    return (int)cudaGetLastError();
+}
+
 int v4_cuda_stream_sync(cudaStream_t stream) { return (int)cudaStreamSynchronize(stream); }
 int v4_cuda_device_sync(void) { return (int)cudaDeviceSynchronize(); }
 

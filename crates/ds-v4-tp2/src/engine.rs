@@ -39,6 +39,8 @@ pub struct Engine {
     pub weights: ModelWeights,
     pub roce: RoceCtx,
     pub stream: CudaStream,
+    pub pf_stream: CudaStream,
+    pub pf_bytes: usize,
     pub rank: usize,
     pub max_batch: usize,
     pub cos_win: DevBuf,
@@ -243,6 +245,8 @@ impl Engine {
             weights,
             roce,
             stream,
+            pf_stream: unsafe { v4_cuda_stream_create() },
+            pf_bytes: std::env::var("DSV4_L2_PF_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) << 20,
             rank,
             max_batch,
             cos_win,
@@ -530,6 +534,23 @@ impl Engine {
     fn roce_allreduce_sync(&self, bytes: usize) {
         unsafe {
             v4_cuda_stream_sync(self.stream);
+            let rc = roce_exchange_bytes(self.roce, bytes);
+            assert_eq!(rc, 0, "roce_exchange_bytes failed");
+        }
+    }
+
+    /// Sync the compute stream, warm L2 with the next sublayer's dense weights on a
+    /// side stream while the GPU would otherwise wait for RoCE, then exchange.
+    fn roce_allreduce_pf(&self, bytes: usize, targets: &[&DevBuf]) {
+        unsafe {
+            v4_cuda_stream_sync(self.stream);
+            let mut left = self.pf_bytes;
+            for t in targets {
+                if left == 0 { break; }
+                let n = t.bytes.min(left);
+                v4_l2_prefetch(t.ptr as *const c_void, n, self.pf_stream);
+                left -= n;
+            }
             let rc = roce_exchange_bytes(self.roce, bytes);
             assert_eq!(rc, 0, "roce_exchange_bytes failed");
         }
@@ -916,9 +937,15 @@ impl Engine {
             let ar_bytes = b * cfg.dim * 2;
             for li in 0..cfg.n_layers {
                 unsafe { v4_cuda_graph_launch(gset.attn_graphs[li], self.stream) };
-                self.roce_allreduce_sync(ar_bytes);
+                if self.pf_bytes > 0 {
+                    let l = &self.weights.layers[li];
+                    self.roce_allreduce_pf(ar_bytes, &[&l.sh_w1.w, &l.sh_w3.w, &l.sh_w2.w, &l.wo_b.w]);
+                } else { self.roce_allreduce_sync(ar_bytes); }
                 unsafe { v4_cuda_graph_launch(gset.ffn_graphs[li], self.stream) };
-                self.roce_allreduce_sync(ar_bytes);
+                if self.pf_bytes > 0 && li + 1 < cfg.n_layers {
+                    let l = &self.weights.layers[li + 1];
+                    self.roce_allreduce_pf(ar_bytes, &[&l.wq_a.w, &l.wkv.w, &l.wq_b.w, &l.wo_a.w]);
+                } else { self.roce_allreduce_sync(ar_bytes); }
             }
             unsafe { v4_cuda_graph_launch(gset.head_graph, self.stream) };
             return self.exchange_argmax(b);

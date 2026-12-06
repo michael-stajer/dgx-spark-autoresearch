@@ -18,6 +18,7 @@ int v4_cuda_memcpy_d2d_async(void* dst, const void* src, size_t bytes, cudaStrea
 int v4_cuda_memset_async(void* ptr, int val, size_t bytes, cudaStream_t stream);
 cudaStream_t v4_cuda_stream_create(void);
 int v4_cuda_stream_sync(cudaStream_t stream);
+int v4_l2_prefetch(const void* p, size_t bytes, cudaStream_t stream);
 int v4_cuda_device_sync(void);
 int v4_cuda_check_last_error(const char* tag);
 
