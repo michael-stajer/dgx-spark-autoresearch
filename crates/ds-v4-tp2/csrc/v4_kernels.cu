@@ -1112,7 +1112,7 @@ __device__ __forceinline__ void fp8_mma_core(
 // SM_121a Tensor Core FP8 [128,128] GEMM (mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32)
 // Handles B >= 16 (prefill & large batches) at >150 TFLOPS with 100% coalesced 64B uint4 weight loads!
 template <int MT, bool ACCUM>
-__global__ void __launch_bounds__(256, 4) fp8_b128_mma_kernel(
+__global__ void __launch_bounds__(256, 2) fp8_b128_mma_kernel(
     const __nv_bfloat16* __restrict__ X,
     const uint8_t* __restrict__ W,
     const uint8_t* __restrict__ S,
@@ -1363,7 +1363,7 @@ __global__ void __launch_bounds__(128, 8) grouped_wo_a_bf16x2_kernel(
 }
 
 template <int MT>
-__global__ void __launch_bounds__(256, 4) grouped_wo_a_mma_kernel(
+__global__ void __launch_bounds__(256, 2) grouped_wo_a_mma_kernel(
     const __nv_bfloat16* __restrict__ O, // [B, G * D_in] BF16
     const uint8_t* __restrict__ W,       // [G * R, D_in]
     const uint8_t* __restrict__ S,       // [(G * R)/128, D_in/128]
