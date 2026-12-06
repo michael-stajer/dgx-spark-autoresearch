@@ -1004,62 +1004,69 @@ __device__ __forceinline__ uint32_t cvt_fp8x2_to_bf16x2_u32(uint16_t raw2) {
 // original shape. Smaller CTAs give more CTAs at small N. Per-output math is unchanged (bit-identical).
 static int mma_threads(int B) {
     static int env = -1;
-    if (env < 0) { const char* e = getenv("DSV4_MMA_THREADS"); env = e ? atoi(e) : 256;
+    if (env < 0) { const char* e = getenv("DSV4_MMA_THREADS"); env = e ? atoi(e) : 64;
         if (env != 64 && env != 128 && env != 256) env = 256; }
     return B <= 64 ? env : 256;
 }
-// SM_121a Tensor Core FP8 [128,128] GEMM (mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32)
-// Handles B >= 16 (prefill & large batches) at >150 TFLOPS with 100% coalesced 64B uint4 weight loads!
-template <int MT, bool ACCUM>
-__global__ void __launch_bounds__(256, 4) fp8_b128_mma_kernel(
-    const __nv_bfloat16* __restrict__ X,
-    const uint8_t* __restrict__ W,
-    const uint8_t* __restrict__ S,
-    __nv_bfloat16* __restrict__ Y,
-    int B, int N, int K
-) {
-    int blk_row = blockIdx.x * (blockDim.x >> 1);
-    int blk_m   = blockIdx.y * (MT * 8);
-    int wid     = threadIdx.x >> 5;
-    int lane    = threadIdx.x & 31;
-    int g       = lane >> 2;
-    int t       = lane & 3;
-    int row0    = blk_row + wid * 16 + g;
-    int row1    = row0 + 8;
-    if (blk_row + wid * 16 >= N) return;
 
-    __shared__ __nv_bfloat16 sm_x[MT * 8][136];
-    float acc[MT][4];
-    #pragma unroll
-    for (int mt = 0; mt < MT; ++mt) acc[mt][0] = acc[mt][1] = acc[mt][2] = acc[mt][3] = 0.0f;
-
+// H15: software-pipelined main loop shared by fp8_b128_mma_kernel and grouped_wo_a_mma_kernel.
+// Same per-output math and accumulate order as before (bit-identical). Changes: the weights and X rows for
+// K-block kb+1 are loaded into registers before the MMAs of block kb, X shared memory is double buffered,
+// and the trailing barrier of each K-block is gone (one barrier per K-block instead of two).
+template <int MT>
+__device__ __forceinline__ void fp8_mma_core(
+    const __nv_bfloat16* __restrict__ Xb, size_t xs, const uint8_t* __restrict__ W, const uint8_t* __restrict__ S,
+    int K, int blk_row, int blk_m, int B, float (&acc)[MT][4], __nv_bfloat16 (*sm_x)[MT * 8][136]) {
+    constexpr int XTOT = MT * 8 * 16;
+    constexpr int XMAX = (XTOT + 63) / 64;   // blockDim >= 64
+    int wid = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3;
+    int row0 = blk_row + wid * 16 + g, row1 = row0 + 8;
     int k_blocks = K >> 7;
     const uint8_t* s_row = S + (blk_row >> 7) * k_blocks;
     const uint8_t* w0_base = W + (size_t)row0 * K;
     const uint8_t* w1_base = W + (size_t)row1 * K;
-
-    for (int kb = 0; kb < k_blocks; ++kb) {
+    uint4 xr[XMAX];
+    uint4 wc0[2], wc1[2], wn0[2], wn1[2];
+    float scn;
+    auto fetch = [&](int kb) {
         int k_base = kb << 7;
-        for (int idx = threadIdx.x; idx < MT * 8 * 16; idx += blockDim.x) {
-            int xm = idx >> 4;
-            int xv = idx & 15;
-            int gm = blk_m + xm;
-            uint4 val = (gm < B) ? __ldg(reinterpret_cast<const uint4*>(X + (size_t)gm * K + k_base + (xv << 3)))
+        #pragma unroll
+        for (int i = 0; i < XMAX; ++i) {
+            int idx = threadIdx.x + i * blockDim.x;
+            if (idx < XTOT) {
+                int xm = idx >> 4, xv = idx & 15, gm = blk_m + xm;
+                xr[i] = (gm < B) ? __ldg(reinterpret_cast<const uint4*>(Xb + (size_t)gm * xs + k_base + (xv << 3)))
                                  : make_uint4(0, 0, 0, 0);
-            *reinterpret_cast<uint4*>(&sm_x[xm][xv << 3]) = val;
+            }
         }
+        #pragma unroll
+        for (int half = 0; half < 2; ++half) {
+            wn0[half] = __ldg(reinterpret_cast<const uint4*>(w0_base + k_base + half * 64 + t * 16));
+            wn1[half] = __ldg(reinterpret_cast<const uint4*>(w1_base + k_base + half * 64 + t * 16));
+        }
+        scn = ue8m0_to_f32(__ldg(s_row + kb));
+    };
+    fetch(0);
+    for (int kb = 0; kb < k_blocks; ++kb) {
+        __nv_bfloat16 (*buf)[136] = sm_x[kb & 1];
+        float sc = scn;
+        #pragma unroll
+        for (int half = 0; half < 2; ++half) { wc0[half] = wn0[half]; wc1[half] = wn1[half]; }
+        #pragma unroll
+        for (int i = 0; i < XMAX; ++i) {
+            int idx = threadIdx.x + i * blockDim.x;
+            if (idx < XTOT) *reinterpret_cast<uint4*>(&buf[idx >> 4][(idx & 15) << 3]) = xr[i];
+        }
+        if (kb + 1 < k_blocks) fetch(kb + 1);
         __syncthreads();
 
-        float sc = ue8m0_to_f32(__ldg(s_row + kb));
         float blk_c[MT][4];
         #pragma unroll
         for (int mt = 0; mt < MT; ++mt) blk_c[mt][0] = blk_c[mt][1] = blk_c[mt][2] = blk_c[mt][3] = 0.0f;
-
         #pragma unroll
         for (int half = 0; half < 2; ++half) {
-            int k_h = k_base + half * 64;
-            uint4 w0_v = __ldg(reinterpret_cast<const uint4*>(w0_base + k_h + t * 16));
-            uint4 w1_v = __ldg(reinterpret_cast<const uint4*>(w1_base + k_h + t * 16));
+            uint4 w0_v = wc0[half];
+            uint4 w1_v = wc1[half];
             #pragma unroll
             for (int step = 0; step < 4; ++step) {
                 int src_lane = (g << 2) | step;
@@ -1083,8 +1090,8 @@ __global__ void __launch_bounds__(256, 4) fp8_b128_mma_kernel(
                 int k_sm = half * 64 + step * 16;
                 #pragma unroll
                 for (int mt = 0; mt < MT; ++mt) {
-                    uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sm_x[mt * 8 + g][k_sm + t * 2]);
-                    uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sm_x[mt * 8 + g][k_sm + 8 + t * 2]);
+                    uint32_t b0 = *reinterpret_cast<const uint32_t*>(&buf[mt * 8 + g][k_sm + t * 2]);
+                    uint32_t b1 = *reinterpret_cast<const uint32_t*>(&buf[mt * 8 + g][k_sm + 8 + t * 2]);
                     asm volatile(
                         "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
                         "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
@@ -1100,8 +1107,33 @@ __global__ void __launch_bounds__(256, 4) fp8_b128_mma_kernel(
             acc[mt][2] = fmaf(blk_c[mt][2], sc, acc[mt][2]);
             acc[mt][3] = fmaf(blk_c[mt][3], sc, acc[mt][3]);
         }
-        __syncthreads();
     }
+}
+// SM_121a Tensor Core FP8 [128,128] GEMM (mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32)
+// Handles B >= 16 (prefill & large batches) at >150 TFLOPS with 100% coalesced 64B uint4 weight loads!
+template <int MT, bool ACCUM>
+__global__ void __launch_bounds__(256, 4) fp8_b128_mma_kernel(
+    const __nv_bfloat16* __restrict__ X,
+    const uint8_t* __restrict__ W,
+    const uint8_t* __restrict__ S,
+    __nv_bfloat16* __restrict__ Y,
+    int B, int N, int K
+) {
+    int blk_row = blockIdx.x * (blockDim.x >> 1);
+    int blk_m   = blockIdx.y * (MT * 8);
+    int wid     = threadIdx.x >> 5;
+    int lane    = threadIdx.x & 31;
+    int g       = lane >> 2;
+    int t       = lane & 3;
+    int row0    = blk_row + wid * 16 + g;
+    int row1    = row0 + 8;
+    if (blk_row + wid * 16 >= N) return;
+
+    __shared__ __nv_bfloat16 sm_x[2][MT * 8][136];
+    float acc[MT][4];
+    #pragma unroll
+    for (int mt = 0; mt < MT; ++mt) acc[mt][0] = acc[mt][1] = acc[mt][2] = acc[mt][3] = 0.0f;
+    fp8_mma_core<MT>(X, (size_t)K, W, S, K, blk_row, blk_m, B, acc, sm_x);
 
     #pragma unroll
     for (int mt = 0; mt < MT; ++mt) {
@@ -1350,80 +1382,11 @@ __global__ void __launch_bounds__(256, 4) grouped_wo_a_mma_kernel(
     int row1    = row0 + 8;
     if (blk_row + wid * 16 >= N) return;
 
-    __shared__ __nv_bfloat16 sm_x[MT * 8][136];
+    __shared__ __nv_bfloat16 sm_x[2][MT * 8][136];
     float acc[MT][4];
     #pragma unroll
     for (int mt = 0; mt < MT; ++mt) acc[mt][0] = acc[mt][1] = acc[mt][2] = acc[mt][3] = 0.0f;
-
-    int k_blocks = D_in >> 7;
-    const uint8_t* s_row = S + (blk_row >> 7) * k_blocks;
-    const uint8_t* w0_base = W + (size_t)row0 * D_in;
-    const uint8_t* w1_base = W + (size_t)row1 * D_in;
-
-    for (int kb = 0; kb < k_blocks; ++kb) {
-        int k_base = kb << 7;
-        for (int idx = threadIdx.x; idx < MT * 8 * 16; idx += blockDim.x) {
-            int xm = idx >> 4;
-            int xv = idx & 15;
-            int gm = blk_m + xm;
-            uint4 val = (gm < B) ? __ldg(reinterpret_cast<const uint4*>(O + ((size_t)gm * G + grp) * D_in + k_base + (xv << 3)))
-                                 : make_uint4(0, 0, 0, 0);
-            *reinterpret_cast<uint4*>(&sm_x[xm][xv << 3]) = val;
-        }
-        __syncthreads();
-
-        float sc = ue8m0_to_f32(__ldg(s_row + kb));
-        float blk_c[MT][4];
-        #pragma unroll
-        for (int mt = 0; mt < MT; ++mt) blk_c[mt][0] = blk_c[mt][1] = blk_c[mt][2] = blk_c[mt][3] = 0.0f;
-
-        #pragma unroll
-        for (int half = 0; half < 2; ++half) {
-            int k_h = k_base + half * 64;
-            uint4 w0_v = __ldg(reinterpret_cast<const uint4*>(w0_base + k_h + t * 16));
-            uint4 w1_v = __ldg(reinterpret_cast<const uint4*>(w1_base + k_h + t * 16));
-            #pragma unroll
-            for (int step = 0; step < 4; ++step) {
-                int src_lane = (g << 2) | step;
-                uint32_t w0_x = __shfl_sync(0xffffffff, w0_v.x, src_lane);
-                uint32_t w0_y = __shfl_sync(0xffffffff, w0_v.y, src_lane);
-                uint32_t w0_z = __shfl_sync(0xffffffff, w0_v.z, src_lane);
-                uint32_t w0_w = __shfl_sync(0xffffffff, w0_v.w, src_lane);
-                uint32_t w1_x = __shfl_sync(0xffffffff, w1_v.x, src_lane);
-                uint32_t w1_y = __shfl_sync(0xffffffff, w1_v.y, src_lane);
-                uint32_t w1_z = __shfl_sync(0xffffffff, w1_v.z, src_lane);
-                uint32_t w1_w = __shfl_sync(0xffffffff, w1_v.w, src_lane);
-                uint32_t r0_lo = (t < 2) ? w0_x : w0_y;
-                uint32_t r0_hi = (t < 2) ? w0_z : w0_w;
-                uint32_t r1_lo = (t < 2) ? w1_x : w1_y;
-                uint32_t r1_hi = (t < 2) ? w1_z : w1_w;
-                int shift = (t & 1) * 16;
-                uint32_t a0 = cvt_fp8x2_to_bf16x2_u32((uint16_t)((r0_lo >> shift) & 0xFFFFu));
-                uint32_t a1 = cvt_fp8x2_to_bf16x2_u32((uint16_t)((r1_lo >> shift) & 0xFFFFu));
-                uint32_t a2 = cvt_fp8x2_to_bf16x2_u32((uint16_t)((r0_hi >> shift) & 0xFFFFu));
-                uint32_t a3 = cvt_fp8x2_to_bf16x2_u32((uint16_t)((r1_hi >> shift) & 0xFFFFu));
-                int k_sm = half * 64 + step * 16;
-                #pragma unroll
-                for (int mt = 0; mt < MT; ++mt) {
-                    uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sm_x[mt * 8 + g][k_sm + t * 2]);
-                    uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sm_x[mt * 8 + g][k_sm + 8 + t * 2]);
-                    asm volatile(
-                        "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
-                        "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
-                        : "+f"(blk_c[mt][0]), "+f"(blk_c[mt][1]), "+f"(blk_c[mt][2]), "+f"(blk_c[mt][3])
-                        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
-                }
-            }
-        }
-        #pragma unroll
-        for (int mt = 0; mt < MT; ++mt) {
-            acc[mt][0] = fmaf(blk_c[mt][0], sc, acc[mt][0]);
-            acc[mt][1] = fmaf(blk_c[mt][1], sc, acc[mt][1]);
-            acc[mt][2] = fmaf(blk_c[mt][2], sc, acc[mt][2]);
-            acc[mt][3] = fmaf(blk_c[mt][3], sc, acc[mt][3]);
-        }
-        __syncthreads();
-    }
+    fp8_mma_core<MT>(O + (size_t)grp * D_in, (size_t)G * D_in, W, S, D_in, blk_row, blk_m, B, acc, sm_x);
 
     #pragma unroll
     for (int mt = 0; mt < MT; ++mt) {
