@@ -1175,12 +1175,14 @@ __global__ void __launch_bounds__(256, 2) fp8_b128_mma_kernel(
 
 // SM_121a Tensor Core BF16 GEMM -> FP32 output (for compressor & MoE gate when B >= 16!)
 template <int MT, bool SQRT_SOFTPLUS = false>
-__global__ void __launch_bounds__(256, 4) bf16_mma_f32out_kernel(
+__global__ void __launch_bounds__(256, 2) bf16_mma_f32out_kernel(
     const __nv_bfloat16* __restrict__ X, // [B, K] BF16
     const __nv_bfloat16* __restrict__ W, // [N, K] BF16
     float* __restrict__ Y,               // [B, N] F32
     int B, int N, int K
 ) {
+    // H17: software pipelined. Weights and X for K-step kb+1 are loaded into registers before the MMAs
+    // of step kb, X smem is double buffered, one barrier per step. Same accumulate order as before.
     int blk_row = blockIdx.x * (blockDim.x >> 1);
     int blk_m   = blockIdx.y * (MT * 8);
     int wid     = threadIdx.x >> 5;
@@ -1189,9 +1191,9 @@ __global__ void __launch_bounds__(256, 4) bf16_mma_f32out_kernel(
     int t       = lane & 3;
     int row0    = blk_row + wid * 16 + g;
     int row1    = row0 + 8;
-    if (blk_row + wid * 16 >= N) return;
+    if (blk_row + wid * 16 >= N) return;   // never true: grids are sized N/(thr/2)
 
-    __shared__ __nv_bfloat16 sm_x[MT * 8][72]; // 64 K-elements per step!
+    __shared__ __nv_bfloat16 sm_x[2][MT * 8][72]; // 64 K-elements per step, double buffered
     float acc[MT][4];
     #pragma unroll
     for (int mt = 0; mt < MT; ++mt) acc[mt][0] = acc[mt][1] = acc[mt][2] = acc[mt][3] = 0.0f;
@@ -1199,30 +1201,52 @@ __global__ void __launch_bounds__(256, 4) bf16_mma_f32out_kernel(
     const __nv_bfloat16* w0_base = W + (size_t)row0 * K;
     const __nv_bfloat16* w1_base = W + (size_t)row1 * K;
 
-    for (int k_base = 0; k_base < K; k_base += 64) {
-        // Load X[MT*8, 64] (MT*8 * 8 uint4s)
-        for (int idx = threadIdx.x; idx < MT * 8 * 8; idx += blockDim.x) {
-            int xm = idx >> 3;
-            int xv = idx & 7;
-            int gm = blk_m + xm;
-            uint4 val = (gm < B) ? __ldg(reinterpret_cast<const uint4*>(X + (size_t)gm * K + k_base + (xv << 3)))
+    constexpr int XTOT = MT * 8 * 8;
+    constexpr int XMAX = (XTOT + 63) / 64;   // blockDim >= 64
+    uint4 xr[XMAX];
+    uint32_t wn[16];
+    auto fetch = [&](int k_base) {
+        #pragma unroll
+        for (int i = 0; i < XMAX; ++i) {
+            int idx = threadIdx.x + i * blockDim.x;
+            if (idx < XTOT) {
+                int xm = idx >> 3, xv = idx & 7, gm = blk_m + xm;
+                xr[i] = (gm < B) ? __ldg(reinterpret_cast<const uint4*>(X + (size_t)gm * K + k_base + (xv << 3)))
                                  : make_uint4(0, 0, 0, 0);
-            *reinterpret_cast<uint4*>(&sm_x[xm][xv << 3]) = val;
+            }
         }
-        __syncthreads();
-
-        // 4 steps of k16: each thread loads 2 uint32 (4 bf16) from w0 and w1
         #pragma unroll
         for (int step = 0; step < 4; ++step) {
             int ks = step * 16;
-            uint32_t a0 = *reinterpret_cast<const uint32_t*>(w0_base + k_base + ks + t * 2);
-            uint32_t a1 = *reinterpret_cast<const uint32_t*>(w1_base + k_base + ks + t * 2);
-            uint32_t a2 = *reinterpret_cast<const uint32_t*>(w0_base + k_base + ks + 8 + t * 2);
-            uint32_t a3 = *reinterpret_cast<const uint32_t*>(w1_base + k_base + ks + 8 + t * 2);
+            wn[step * 4 + 0] = *reinterpret_cast<const uint32_t*>(w0_base + k_base + ks + t * 2);
+            wn[step * 4 + 1] = *reinterpret_cast<const uint32_t*>(w1_base + k_base + ks + t * 2);
+            wn[step * 4 + 2] = *reinterpret_cast<const uint32_t*>(w0_base + k_base + ks + 8 + t * 2);
+            wn[step * 4 + 3] = *reinterpret_cast<const uint32_t*>(w1_base + k_base + ks + 8 + t * 2);
+        }
+    };
+    fetch(0);
+    int kb = 0;
+    for (int k_base = 0; k_base < K; k_base += 64, ++kb) {
+        __nv_bfloat16 (*buf)[72] = sm_x[kb & 1];
+        uint32_t wc[16];
+        #pragma unroll
+        for (int i = 0; i < 16; ++i) wc[i] = wn[i];
+        #pragma unroll
+        for (int i = 0; i < XMAX; ++i) {
+            int idx = threadIdx.x + i * blockDim.x;
+            if (idx < XTOT) *reinterpret_cast<uint4*>(&buf[idx >> 3][(idx & 7) << 3]) = xr[i];
+        }
+        if (k_base + 64 < K) fetch(k_base + 64);
+        __syncthreads();
+
+        #pragma unroll
+        for (int step = 0; step < 4; ++step) {
+            int ks = step * 16;
+            uint32_t a0 = wc[step * 4 + 0], a1 = wc[step * 4 + 1], a2 = wc[step * 4 + 2], a3 = wc[step * 4 + 3];
             #pragma unroll
             for (int mt = 0; mt < MT; ++mt) {
-                uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sm_x[mt * 8 + g][ks + t * 2]);
-                uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sm_x[mt * 8 + g][ks + 8 + t * 2]);
+                uint32_t b0 = *reinterpret_cast<const uint32_t*>(&buf[mt * 8 + g][ks + t * 2]);
+                uint32_t b1 = *reinterpret_cast<const uint32_t*>(&buf[mt * 8 + g][ks + 8 + t * 2]);
                 asm volatile(
                     "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
                     "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
@@ -1230,7 +1254,6 @@ __global__ void __launch_bounds__(256, 4) bf16_mma_f32out_kernel(
                     : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
             }
         }
-        __syncthreads();
     }
 
     #pragma unroll
