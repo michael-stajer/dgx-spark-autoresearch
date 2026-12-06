@@ -2800,7 +2800,7 @@ __device__ __forceinline__ uint32_t cvt_fp4x2_to_h2_u32(uint32_t byte_val) {
 // Split L2-friendly FP4->FP16 MMA (MT=4 -> 32 tokens/pass, only 1 matrix = 2.23 MB in L2 -> ZERO L2 thrashing!)
 // Pass 1 (IS_W3=false): stores W1 result to w1_buf. Pass 2 (IS_W3=true): reads w1_buf, computes SwiGLU*rw -> inter_out!
 template <int MT, bool IS_W3>
-__global__ void __launch_bounds__(128, 4) moe_fp4_w1_or_w3_mma_kernel(
+__global__ void __launch_bounds__(128, 3) moe_fp4_w1_or_w3_mma_kernel(
     const __half* __restrict__ X_fp16,
     const uint8_t* __restrict__ W_base,
     const uint8_t* __restrict__ S_base,
@@ -2864,8 +2864,18 @@ __global__ void __launch_bounds__(128, 4) moe_fp4_w1_or_w3_mma_kernel(
         #pragma unroll
         for (int mt = 0; mt < MT; ++mt) acc[mt][0]=acc[mt][1]=acc[mt][2]=acc[mt][3]=0.0f;
 
+        // H16: weights for K-group kg are already in registers; issue kg+1 before staging X.
+        uint4 w0_v = __ldg(w_r0 + t), w1_v = __ldg(w_r1 + t);
+        uint32_t s0_raw = __ldg(s_r0 + t), s1_raw = __ldg(s_r1 + t);
         for (int kg = 0; kg < n_groups; ++kg) {
             int k_base = kg << 7;
+            uint4 nw0_v = w0_v, nw1_v = w1_v;
+            uint32_t ns0_raw = s0_raw, ns1_raw = s1_raw;
+            if (kg + 1 < n_groups) {
+                int nb = (kg + 1) * 4 + t;
+                nw0_v = __ldg(w_r0 + nb); nw1_v = __ldg(w_r1 + nb);
+                ns0_raw = __ldg(s_r0 + nb); ns1_raw = __ldg(s_r1 + nb);
+            }
             for (int idx = threadIdx.x; idx < CHUNK * 16; idx += 128) {
                 int xm = idx >> 4;
                 int xv = idx & 15;
@@ -2875,9 +2885,6 @@ __global__ void __launch_bounds__(128, 4) moe_fp4_w1_or_w3_mma_kernel(
             }
             __syncthreads();
 
-            int b_idx = kg * 4 + t;
-            uint4 w0_v = __ldg(w_r0 + b_idx), w1_v = __ldg(w_r1 + b_idx);
-            uint32_t s0_raw = __ldg(s_r0 + b_idx), s1_raw = __ldg(s_r1 + b_idx);
             #pragma unroll
             for (int blk = 0; blk < 4; ++blk) {
                 int src_lane = (g << 2) | blk;
@@ -2914,6 +2921,7 @@ __global__ void __launch_bounds__(128, 4) moe_fp4_w1_or_w3_mma_kernel(
                 }
             }
             __syncthreads();
+            w0_v = nw0_v; w1_v = nw1_v; s0_raw = ns0_raw; s1_raw = ns1_raw;
         }
 
         auto store_elem = [&](int m_idx, int r, float val) {
@@ -2947,7 +2955,7 @@ __global__ void __launch_bounds__(128, 4) moe_fp4_w1_or_w3_mma_kernel(
 
 // SM_121a FP4->FP16 Tensor Core MMA for Prefill Routed MoE W2+Add (24 tokens per weight pass!)
 template <int MT>
-__global__ void __launch_bounds__(128, 4) moe_fp4_w2_mma_kernel(
+__global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
     const __half* __restrict__ inter_fp16,
     const uint8_t* __restrict__ W2_base,
     const uint8_t* __restrict__ S2_base,
@@ -3006,8 +3014,18 @@ __global__ void __launch_bounds__(128, 4) moe_fp4_w2_mma_kernel(
         #pragma unroll
         for (int mt = 0; mt < MT; ++mt) acc[mt][0]=acc[mt][1]=acc[mt][2]=acc[mt][3]=0.0f;
 
+        // H16: weights for K-group kg are already in registers; issue kg+1 before staging X.
+        uint4 w0_v = __ldg(w2_r0 + t), w1_v = __ldg(w2_r1 + t);
+        uint32_t s0_raw = __ldg(s2_r0 + t), s1_raw = __ldg(s2_r1 + t);
         for (int kg = 0; kg < n_groups; ++kg) {
             int k_base = kg << 7;
+            uint4 nw0_v = w0_v, nw1_v = w1_v;
+            uint32_t ns0_raw = s0_raw, ns1_raw = s1_raw;
+            if (kg + 1 < n_groups) {
+                int nb = (kg + 1) * 4 + t;
+                nw0_v = __ldg(w2_r0 + nb); nw1_v = __ldg(w2_r1 + nb);
+                ns0_raw = __ldg(s2_r0 + nb); ns1_raw = __ldg(s2_r1 + nb);
+            }
             for (int idx = threadIdx.x; idx < CHUNK * 16; idx += 128) {
                 int xm = idx >> 4;
                 int xv = idx & 15;
@@ -3017,9 +3035,6 @@ __global__ void __launch_bounds__(128, 4) moe_fp4_w2_mma_kernel(
             }
             __syncthreads();
 
-            int b_idx = kg * 4 + t;
-            uint4 w0_v = __ldg(w2_r0 + b_idx), w1_v = __ldg(w2_r1 + b_idx);
-            uint32_t s0_raw = __ldg(s2_r0 + b_idx), s1_raw = __ldg(s2_r1 + b_idx);
             #pragma unroll
             for (int blk = 0; blk < 4; ++blk) {
                 int src_lane = (g << 2) | blk;
@@ -3056,6 +3071,7 @@ __global__ void __launch_bounds__(128, 4) moe_fp4_w2_mma_kernel(
                 }
             }
             __syncthreads();
+            w0_v = nw0_v; w1_v = nw1_v; s0_raw = ns0_raw; s1_raw = ns1_raw;
         }
 
         #pragma unroll
