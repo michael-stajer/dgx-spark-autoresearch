@@ -3711,8 +3711,8 @@ __global__ void bf16_lm_head_static_kernel(
     int lane = threadIdx.x & 31;
     int row = blockIdx.x * warps_per_blk + wid;
 
-    __shared__ float sm_val[12][8];
-    __shared__ int32_t sm_idx[12][8];
+    __shared__ float sm_val[24][8];
+    __shared__ int32_t sm_idx[24][8];
 
     float acc[M_TOK];
     #pragma unroll
@@ -3819,6 +3819,8 @@ static void ensure_lm_scratch(size_t need) {
     }
 }
 
+static int g_lm_wide = getenv("DSV4_LM_WIDE") ? atoi(getenv("DSV4_LM_WIDE")) : 1;
+
 extern "C" void v4_bf16_lm_head(
     const void* d_x, const void* d_head_w,
     float* d_logits, float* d_max_val, int32_t* d_max_idx,
@@ -3826,7 +3828,7 @@ extern "C" void v4_bf16_lm_head(
     int warps_per_blk = 8;
     int threads = warps_per_blk * 32; // 256
     int grid = (local_vocab + warps_per_blk - 1) / warps_per_blk;
-    ensure_lm_scratch((size_t)12 * grid);
+    ensure_lm_scratch((size_t)24 * grid);
 
     const __nv_bfloat16* X = (const __nv_bfloat16*)d_x;
     const __nv_bfloat16* W = (const __nv_bfloat16*)d_head_w;
@@ -3834,10 +3836,19 @@ extern "C" void v4_bf16_lm_head(
     int done = 0;
     while (done < B) {
         int rem = B - done;
-        int chunk = (rem >= 12) ? 12 : (rem >= 6 ? 6 : (rem >= 5 ? 5 : (rem >= 4 ? 4 : (rem >= 2 ? 2 : 1))));
+        int chunk = (rem >= 24 && g_lm_wide) ? 24 : (rem >= 20 && g_lm_wide) ? 20 : (rem >= 16 && g_lm_wide) ? 16 : (rem >= 12) ? 12 : (rem >= 6 ? 6 : (rem >= 5 ? 5 : (rem >= 4 ? 4 : (rem >= 2 ? 2 : 1))));
         const __nv_bfloat16* xb = X + (size_t)done * dim;
         float* lb = d_logits ? (d_logits + (size_t)done * local_vocab) : nullptr;
-        if (chunk == 12) {
+        if (chunk == 24) {
+            bf16_lm_head_static_kernel<24><<<grid, threads, 0, stream>>>(
+                xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
+        } else if (chunk == 20) {
+            bf16_lm_head_static_kernel<20><<<grid, threads, 0, stream>>>(
+                xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
+        } else if (chunk == 16) {
+            bf16_lm_head_static_kernel<16><<<grid, threads, 0, stream>>>(
+                xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
+        } else if (chunk == 12) {
             bf16_lm_head_static_kernel<12><<<grid, threads, 0, stream>>>(
                 xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else if (chunk == 6) {
