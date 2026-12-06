@@ -522,7 +522,7 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
         }
 
         let n_active = active_sids.len();
-        let draft_k = eng.cfg.dspark_block_size;
+        let draft_k = crate::config::draft_k_for_batch(n_active, eng.cfg.dspark_block_size);
         let want_topk = active_sids.iter().any(|&sid| slots[sid].as_ref().unwrap().params.temperature > 0.01);
 
         let last_toks: Vec<i32> = active_sids.iter().map(|&sid| slots[sid].as_ref().unwrap().cur_tok).collect();

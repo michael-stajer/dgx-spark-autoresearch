@@ -196,7 +196,7 @@ fn run_batch_ar1(eng: &mut Engine, prompts: &[Vec<i32>], max_new: usize, profile
     (conc * max_new, ttft_s, dec_s)
 }
 
-fn run_batch_dspark(eng: &mut Engine, prompts: &[Vec<i32>], max_new: usize, draft_k: usize, profile: bool) -> (usize, f64, f64, usize, usize) {
+fn run_batch_dspark(eng: &mut Engine, prompts: &[Vec<i32>], max_new: usize, draft_k: usize, profile: bool) -> (usize, f64, f64, usize, usize, Vec<Vec<i32>>) {
     let conc = prompts.len();
     eng.reset_caches().unwrap();
     let t_pf = Instant::now();
@@ -282,7 +282,27 @@ fn run_batch_dspark(eng: &mut Engine, prompts: &[Vec<i32>], max_new: usize, draf
     }
     let dec_s = t_dec.map(|t| t.elapsed().as_secs_f64()).unwrap_or(1e-6);
     let timed_toks = total_emitted.saturating_sub(emitted_at_warmup);
-    (total_emitted, ttft_s, dec_s, steps, timed_toks)
+    (total_emitted, ttft_s, dec_s, steps, timed_toks, gens)
+}
+
+/// Greedy parity of a batch run against the vLLM oracle (first 64 tokens) and against a reference run.
+fn batch_parity(gens: &[Vec<i32>], oracle: &[Vec<i32>], reference: Option<&Vec<Vec<i32>>>) -> String {
+    let mut out = String::new();
+    for (s, g) in gens.iter().enumerate() {
+        let o = &oracle[s];
+        let n = g.len().min(o.len());
+        let om = (0..n).filter(|&j| g[j] == o[j]).count();
+        let rm = match reference {
+            Some(r) => {
+                let rn = g.len().min(r[s].len());
+                let first_diff = (0..rn).find(|&j| g[j] != r[s][j]);
+                match first_diff { None => format!("ref=same{rn}"), Some(d) => format!("ref=DIFF@{d}") }
+            }
+            None => String::new(),
+        };
+        out.push_str(&format!(" s{s}:oracle={om}/{n} {rm}"));
+    }
+    out
 }
 
 fn main() {
@@ -409,18 +429,28 @@ fn main() {
                 );
             }
         }
+        let max_k = eng.cfg.dspark_block_size;
         let b2 = vec![prompts[0].clone(), prompts[1].clone()];
-        let (t2, tt2, d2, s2, tt2_toks) = run_batch_dspark(&mut eng, &b2, max_new, 5, false);
-        if rank == 0 {
-            println!("[BENCH-DSPARK5 C=2 k=5] total={t2} steps={s2} mean_acc={:.3} agg_decode={:.2} agg_e2e={:.2}",
-                (t2 - 2) as f64 / (2 * s2) as f64, tt2_toks as f64 / d2, t2 as f64 / (tt2 + d2));
-        }
+        let o2 = vec![expected[0].clone(), expected[1].clone()];
         let b4 = vec![prompts[0].clone(), prompts[1].clone(), prompts[2].clone(), prompts[1].clone()];
-        for k in [1usize, 2, 3, 5] {
-            let (t4, tt4, d4, s4, tt4_toks) = run_batch_dspark(&mut eng, &b4, max_new, k, false);
-            if rank == 0 {
-                println!("[BENCH-DSPARK5 C=4 k={k}] total={t4} steps={s4} mean_acc={:.3} agg_decode={:.2} agg_e2e={:.2}",
-                    (t4 - 4) as f64 / (4 * s4) as f64, tt4_toks as f64 / d4, t4 as f64 / (tt4 + d4));
+        let o4 = vec![expected[0].clone(), expected[1].clone(), expected[2].clone(), expected[1].clone()];
+        for (conc, batch, orc) in [(2usize, &b2, &o2), (4usize, &b4, &o4)] {
+            let auto_k = config::draft_k_for_batch(conc, max_k);
+            let mut ks: Vec<usize> = vec![max_k];
+            for k in (1..max_k).rev() { ks.push(k); }
+            let mut reference: Option<Vec<Vec<i32>>> = None;
+            for k in ks {
+                // Repeat each config twice; report both so noise is visible.
+                for rep in 0..2 {
+                    let (t, tt, d, s, tt_toks, gens) = run_batch_dspark(&mut eng, batch, max_new, k, false);
+                    let par = batch_parity(&gens, orc, reference.as_ref());
+                    if rank == 0 {
+                        let tag = if k == auto_k { " auto" } else { "" };
+                        println!("[BENCH-DSPARK5 C={conc} k={k}{tag} r={rep}] total={t} steps={s} mean_acc={:.3} agg_decode={:.2} agg_e2e={:.2} |{par}",
+                            (t - conc) as f64 / (conc * s) as f64, tt_toks as f64 / d, t as f64 / (tt + d));
+                    }
+                    if reference.is_none() { reference = Some(gens); }
+                }
             }
         }
     }

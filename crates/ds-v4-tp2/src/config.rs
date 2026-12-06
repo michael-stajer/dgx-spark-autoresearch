@@ -91,3 +91,26 @@ impl ModelConfig {
         })
     }
 }
+
+/// Verify length (number of drafted tokens checked) per DSpark step, by number of active slots.
+/// The drafter always drafts `dspark_block_size` tokens; a smaller k verifies fewer of them,
+/// which cuts verify rows at high batch. Greedy output is unchanged; sampling stays lossless.
+/// Index 0 is for 1 active slot. Override with DSV4_DRAFT_K_BY_BATCH="5,5,4,3".
+pub const DEFAULT_DRAFT_K_BY_BATCH: [usize; 4] = [5, 5, 5, 5];
+
+pub fn draft_k_for_batch(n_active: usize, max_k: usize) -> usize {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<Vec<usize>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let parsed: Option<Vec<usize>> = std::env::var("DSV4_DRAFT_K_BY_BATCH").ok().and_then(|s| {
+            let v: Result<Vec<usize>, _> = s.split(',').map(|x| x.trim().parse::<usize>()).collect();
+            v.ok().filter(|v| !v.is_empty())
+        });
+        let t = parsed.unwrap_or_else(|| DEFAULT_DRAFT_K_BY_BATCH.to_vec());
+        eprintln!("[config] draft_k_by_batch={t:?}");
+        t
+    });
+    let idx = n_active.max(1) - 1;
+    let k = *table.get(idx).or(table.last()).unwrap_or(&max_k);
+    k.clamp(1, max_k)
+}
