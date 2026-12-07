@@ -63,6 +63,14 @@ pub struct CompressorWeights {
     pub norm: DevBuf,
 }
 
+/// Lightning Indexer of a ratio-4 layer. Loaded in full on both ranks (all 64 heads), so the
+/// top-k selection needs no cross-rank reduce.
+pub struct IndexerWeights {
+    pub wq_b: Fp8Mat,
+    pub weights_proj: DevBuf,
+    pub comp: CompressorWeights,
+}
+
 pub struct LayerWeights {
     pub layer_id: usize,
     pub is_hash: bool,
@@ -84,6 +92,7 @@ pub struct LayerWeights {
     pub wo_a: Fp8Mat,
     pub wo_b: Fp8Mat,
     pub compressor: Option<CompressorWeights>,
+    pub indexer: Option<IndexerWeights>,
     pub gate_w: DevBuf,
     pub gate_bias: Option<DevBuf>,
     pub gate_tid2eid: Option<DevBuf>,
@@ -162,6 +171,28 @@ fn alloc_layer(cfg: &ModelConfig, layer_id: usize, is_hash: bool, compress_ratio
         None
     };
 
+    let indexer = if compress_ratio == 4 && cfg.index_topk > 0 {
+        let ih = cfg.index_n_heads;
+        let id = cfg.index_head_dim;
+        Some(IndexerWeights {
+            wq_b: Fp8Mat {
+                w: DevBuf::alloc(ih * id * cfg.q_lora_rank)?,
+                s: DevBuf::alloc((ih * id / 128) * (cfg.q_lora_rank / 128))?,
+            },
+            weights_proj: DevBuf::alloc(ih * dim * 2)?,
+            comp: CompressorWeights {
+                ratio: 4,
+                overlap: true,
+                wkv: DevBuf::alloc(2 * id * dim * 2)?,
+                wgate: DevBuf::alloc(2 * id * dim * 2)?,
+                ape: DevBuf::alloc(4 * 2 * id * 4)?,
+                norm: DevBuf::alloc(id * 2)?,
+            },
+        })
+    } else {
+        None
+    };
+
     Ok(LayerWeights {
         layer_id,
         is_hash,
@@ -192,6 +223,7 @@ fn alloc_layer(cfg: &ModelConfig, layer_id: usize, is_hash: bool, compress_ratio
             s: DevBuf::alloc((dim / 128) * ((cfg.o_groups / 2) * cfg.o_lora_rank / 128))?,
         },
         compressor,
+        indexer,
         gate_w: DevBuf::alloc(n_exp * dim * 2)?,
         gate_bias: if is_hash { None } else { Some(DevBuf::alloc(n_exp * 4)?) },
         gate_tid2eid: if is_hash { Some(DevBuf::alloc(cfg.vocab_size * cfg.n_activated_experts * 8)?) } else { None },
@@ -239,6 +271,15 @@ fn register_layer(map: &mut HashMap<String, Dest>, prefix: &str, l: &LayerWeight
         add("attn.compressor.wgate.weight", &c.wgate, ShardMode::Full);
         add("attn.compressor.ape", &c.ape, ShardMode::Full);
         add("attn.compressor.norm.weight", &c.norm, ShardMode::Full);
+    }
+    if let Some(ix) = &l.indexer {
+        add("attn.indexer.wq_b.weight", &ix.wq_b.w, ShardMode::Full);
+        add("attn.indexer.wq_b.scale", &ix.wq_b.s, ShardMode::Full);
+        add("attn.indexer.weights_proj.weight", &ix.weights_proj, ShardMode::Full);
+        add("attn.indexer.compressor.wkv.weight", &ix.comp.wkv, ShardMode::Full);
+        add("attn.indexer.compressor.wgate.weight", &ix.comp.wgate, ShardMode::Full);
+        add("attn.indexer.compressor.ape", &ix.comp.ape, ShardMode::Full);
+        add("attn.indexer.compressor.norm.weight", &ix.comp.norm, ShardMode::Full);
     }
     add("ffn.gate.weight", &l.gate_w, ShardMode::Full);
     if let Some(b) = &l.gate_bias { add("ffn.gate.bias", b, ShardMode::Full); }

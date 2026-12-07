@@ -1646,6 +1646,150 @@ __global__ void compressor_proj_batched_kernel(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Lightning Indexer helpers (DeepSeek-V4 reference: inference/model.py Indexer)
+// ---------------------------------------------------------------------------
+__device__ __forceinline__ float bf16_round(float x) { return __bfloat162float(__float2bfloat16(x)); }
+
+// Round to the nearest FP4 E2M1 value (0, 0.5, 1, 1.5, 2, 3, 4, 6), ties to even mantissa.
+__device__ __forceinline__ float fp4_e2m1_rne(float v) {
+    float a = fabsf(v);
+    float r;
+    if (a <= 0.25f) r = 0.0f;
+    else if (a < 0.75f) r = 0.5f;
+    else if (a <= 1.25f) r = 1.0f;
+    else if (a < 1.75f) r = 1.5f;
+    else if (a <= 2.5f) r = 2.0f;
+    else if (a < 3.5f) r = 3.0f;
+    else if (a <= 5.0f) r = 4.0f;
+    else r = 6.0f;
+    return copysignf(r, v);
+}
+
+// In-place: Walsh-Hadamard (natural order, scale n^-0.5) over rv[0..127] in shared memory, bf16 rounding,
+// then block-32 FP4 quant/dequant simulation with a power-of-two scale (reference fp4_act_quant inplace).
+// All threads of the block must call it; needs blockDim.x >= 128. Threads tid < 128 get their value back.
+__device__ float idx_rotate_fp4_128(float* rv) {
+    int tid = threadIdx.x;
+    #pragma unroll
+    for (int h = 1; h < 128; h <<= 1) {
+        if (tid < 64) {
+            int i = (tid / h) * (2 * h) + (tid % h);
+            float a = rv[i], b = rv[i + h];
+            rv[i] = a + b;
+            rv[i + h] = a - b;
+        }
+        __syncthreads();
+    }
+    float v = 0.0f;
+    if (tid < 128) {
+        v = bf16_round(rv[tid] * 0.08838834764831845f); // 128^-0.5
+        float amax = fabsf(v);
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, o));
+        amax = fmaxf(amax, 6.0f * 1.1754943508222875e-38f);
+        float t = amax * (1.0f / 6.0f);
+        uint32_t bits = __float_as_uint(t);
+        int e = (int)((bits >> 23) & 0xFF) - 127 + (((bits & 0x7FFFFF) != 0) ? 1 : 0);
+        float s = __uint_as_float((uint32_t)(e + 127) << 23);
+        float inv_s = __uint_as_float((uint32_t)(127 - e) << 23); // exact 2^-e (avoids fast-math division)
+        float q = fminf(fmaxf(v * inv_s, -6.0f), 6.0f);
+        v = bf16_round(fp4_e2m1_rne(q) * s);
+    }
+    __syncthreads();
+    return v;
+}
+
+// Shared compressed-slot write: RMSNorm(weight) + RoPE on the last rope_dim dims (+ for the indexer
+// compressor: bf16 rounding at each step, Hadamard rotation and FP4 simulation, as in the reference).
+// pooled[] holds the bf16-rounded pooled vector. All threads of the block must call it.
+__device__ void comp_finalize_write(
+    const float* pooled, float inv_rms, const __nv_bfloat16* __restrict__ norm_w,
+    const float* __restrict__ cos_tab, const float* __restrict__ sin_tab, int rope_pos,
+    __nv_bfloat16* cache_slot, int head_dim, int rope_dim, int rotate) {
+    int tid = threadIdx.x;
+    int nope = head_dim - rope_dim;
+    int half = rope_dim >> 1;
+    if (!rotate) {
+        if (tid < nope) {
+            cache_slot[tid] = __float2bfloat16(pooled[tid] * inv_rms * __bfloat162float(norm_w[tid]));
+        }
+        if (tid < half) {
+            float c = cos_tab[(size_t)rope_pos * half + tid];
+            float s = sin_tab[(size_t)rope_pos * half + tid];
+            int idx0 = nope + tid * 2;
+            float x0 = pooled[idx0] * inv_rms * __bfloat162float(norm_w[idx0]);
+            float x1 = pooled[idx0 + 1] * inv_rms * __bfloat162float(norm_w[idx0 + 1]);
+            cache_slot[idx0]     = __float2bfloat16(x0 * c - x1 * s);
+            cache_slot[idx0 + 1] = __float2bfloat16(x0 * s + x1 * c);
+        }
+        return;
+    }
+    __shared__ float rv[128];
+    if (tid < head_dim) rv[tid] = bf16_round(pooled[tid] * inv_rms * __bfloat162float(norm_w[tid]));
+    __syncthreads();
+    if (tid < half) {
+        float c = cos_tab[(size_t)rope_pos * half + tid];
+        float s = sin_tab[(size_t)rope_pos * half + tid];
+        int idx0 = nope + tid * 2;
+        float x0 = rv[idx0], x1 = rv[idx0 + 1];
+        rv[idx0]     = bf16_round(x0 * c - x1 * s);
+        rv[idx0 + 1] = bf16_round(x0 * s + x1 * c);
+    }
+    __syncthreads();
+    float v = idx_rotate_fp4_128(rv);
+    if (tid < head_dim) cache_slot[tid] = __float2bfloat16(v);
+}
+
+// Split-K variant for narrow compressors (indexer: cdim = 256). One block (4 warps) per output row;
+// each warp covers a quarter of K, then a fixed-order sum. 4x the warps of compressor_proj_batched_kernel.
+template <int M_TOK>
+__global__ void __launch_bounds__(128) compressor_proj_splitk_kernel(
+    const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ comp_wkv,
+    const __nv_bfloat16* __restrict__ comp_wgate, float* __restrict__ kv_out, float* __restrict__ sc_out,
+    int dim, int cdim) {
+    int row = blockIdx.x;
+    int wid = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    int kq = dim >> 2;
+    const __nv_bfloat16* wkv = comp_wkv + (size_t)row * dim;
+    const __nv_bfloat16* wg  = comp_wgate + (size_t)row * dim;
+    float akv[M_TOK], ag[M_TOK];
+    #pragma unroll
+    for (int m = 0; m < M_TOK; ++m) { akv[m] = 0.0f; ag[m] = 0.0f; }
+    for (int k = wid * kq + lane * 8; k < (wid + 1) * kq; k += 256) {
+        uint4 kv = __ldg(reinterpret_cast<const uint4*>(wkv + k));
+        uint4 gv = __ldg(reinterpret_cast<const uint4*>(wg + k));
+        const __nv_bfloat162* kb = reinterpret_cast<const __nv_bfloat162*>(&kv);
+        const __nv_bfloat162* gb = reinterpret_cast<const __nv_bfloat162*>(&gv);
+        #pragma unroll
+        for (int m = 0; m < M_TOK; ++m) {
+            uint4 xv = __ldg(reinterpret_cast<const uint4*>(X + (size_t)m * dim + k));
+            const __nv_bfloat162* xb = reinterpret_cast<const __nv_bfloat162*>(&xv);
+            #pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                float2 xf = __bfloat1622float2(xb[i]);
+                float2 kf = __bfloat1622float2(kb[i]);
+                float2 gf = __bfloat1622float2(gb[i]);
+                akv[m] = fmaf(xf.x, kf.x, fmaf(xf.y, kf.y, akv[m]));
+                ag[m]  = fmaf(xf.x, gf.x, fmaf(xf.y, gf.y, ag[m]));
+            }
+        }
+    }
+    __shared__ float red[4][M_TOK][2];
+    #pragma unroll
+    for (int m = 0; m < M_TOK; ++m) {
+        float vk = warp_reduce_sum(akv[m]);
+        float vg = warp_reduce_sum(ag[m]);
+        if (lane == 0) { red[wid][m][0] = vk; red[wid][m][1] = vg; }
+    }
+    __syncthreads();
+    if (threadIdx.x < M_TOK) {
+        int m = threadIdx.x;
+        kv_out[(size_t)m * cdim + row] = (red[0][m][0] + red[1][m][0]) + (red[2][m][0] + red[3][m][0]);
+        sc_out[(size_t)m * cdim + row] = (red[0][m][1] + red[1][m][1]) + (red[2][m][1] + red[3][m][1]);
+    }
+}
+
 // 100% GPU-driven compressor scatter + conditional finalize (ZERO host branching -> fully CUDA-graph capturable!)
 // If d_keep_idx != nullptr, reads source slot d_keep_idx[b] instead of b (for exact speculative rollback replay).
 __global__ void compressor_commit_gpu_kernel(
@@ -1662,7 +1806,7 @@ __global__ void compressor_commit_gpu_kernel(
     const int32_t* __restrict__ d_pos,       // [B]
     const int32_t* __restrict__ d_seq_ids,   // [B]
     int B, int head_dim, int rope_dim, int ratio, int overlap,
-    int win_ring, int kv_stride_slots, float eps
+    int win_ring, int kv_stride_slots, float eps, int rotate
 ) {
     int tid = threadIdx.x; // 512 threads = head_dim
     int coff = overlap ? 2 : 1;
@@ -1717,20 +1861,7 @@ __global__ void compressor_commit_gpu_kernel(
             float total_sq = block_reduce_sum(sq);
             float inv_rms = rsqrtf(total_sq / (float)head_dim + eps);
 
-            int nope = head_dim - rope_dim;
-            if (tid < nope) {
-                cache_slot[tid] = __float2bfloat16(pooled[tid] * inv_rms * __bfloat162float(norm_w[tid]));
-            }
-            int half = rope_dim >> 1;
-            if (tid < half) {
-                float c = cos_tab[(size_t)rope_pos * half + tid];
-                float s = sin_tab[(size_t)rope_pos * half + tid];
-                int idx0 = nope + tid * 2;
-                float x0 = pooled[idx0] * inv_rms * __bfloat162float(norm_w[idx0]);
-                float x1 = pooled[idx0 + 1] * inv_rms * __bfloat162float(norm_w[idx0 + 1]);
-                cache_slot[idx0]     = __float2bfloat16(x0 * c - x1 * s);
-                cache_slot[idx0 + 1] = __float2bfloat16(x0 * s + x1 * c);
-            }
+            comp_finalize_write(pooled, inv_rms, norm_w, cos_tab, sin_tab, rope_pos, cache_slot, head_dim, rope_dim, rotate);
             __syncthreads();
 
             if (overlap) {
@@ -1760,7 +1891,7 @@ __global__ void compressor_commit_prefill_parallel_kernel(
     const int32_t* __restrict__ d_pos,
     const int32_t* __restrict__ d_seq_ids,
     int n_full, int head_dim, int rope_dim, int ratio, int overlap,
-    int win_ring, int kv_stride_slots, float eps
+    int win_ring, int kv_stride_slots, float eps, int rotate
 ) {
     int w = blockIdx.x;
     if (w >= n_full) return;
@@ -1836,20 +1967,7 @@ __global__ void compressor_commit_prefill_parallel_kernel(
     float total_sq = block_reduce_sum(sq);
     float inv_rms = rsqrtf(total_sq / (float)head_dim + eps);
 
-    int nope = head_dim - rope_dim;
-    if (tid < nope) {
-        cache_slot[tid] = __float2bfloat16(pooled[tid] * inv_rms * __bfloat162float(norm_w[tid]));
-    }
-    int half = rope_dim >> 1;
-    if (tid < half) {
-        float c = cos_tab[(size_t)rope_pos * half + tid];
-        float s = sin_tab[(size_t)rope_pos * half + tid];
-        int idx0 = nope + tid * 2;
-        float x0 = pooled[idx0] * inv_rms * __bfloat162float(norm_w[idx0]);
-        float x1 = pooled[idx0 + 1] * inv_rms * __bfloat162float(norm_w[idx0 + 1]);
-        cache_slot[idx0]     = __float2bfloat16(x0 * c - x1 * s);
-        cache_slot[idx0 + 1] = __float2bfloat16(x0 * s + x1 * c);
-    }
+    comp_finalize_write(pooled, inv_rms, norm_w, cos_tab, sin_tab, rope_pos, cache_slot, head_dim, rope_dim, rotate);
 }
 
 // Epilogue after parallel prefill windows: updates overlap state from last full window + commits any tail tokens!
@@ -1903,7 +2021,7 @@ extern "C" void v4_compressor_step(
     const int32_t* d_pos, const int32_t* d_seq_ids,
     float* d_save_kv, float* d_save_sc,
     int B, int dim, int head_dim, int rope_dim, int ratio, int overlap,
-    int win_ring, int kv_stride_slots, float eps, cudaStream_t stream) {
+    int win_ring, int kv_stride_slots, float eps, int rotate, cudaStream_t stream) {
     int coff = overlap ? 2 : 1;
     int cdim = coff * head_dim;
     int warps_per_blk = 4;
@@ -1912,7 +2030,23 @@ extern "C" void v4_compressor_step(
     ensure_comp_tmp();
     float* dst_kv = d_save_kv ? d_save_kv : g_comp_tmp_kv;
     float* dst_sc = d_save_sc ? d_save_sc : g_comp_tmp_sc;
-    if (B >= 16 && (cdim % 128 == 0) && (dim % 128 == 0)) {
+    if (cdim <= 512 && B <= 32 && (dim % 1024 == 0)) {
+        // Narrow (indexer) compressor at decode/verify sizes: split-K keeps enough warps in flight.
+        int done = 0;
+        while (done < B) {
+            int rem = B - done;
+            const __nv_bfloat16* xb = (const __nv_bfloat16*)d_x + (size_t)done * dim;
+            float* kvo = dst_kv + (size_t)done * cdim;
+            float* sco = dst_sc + (size_t)done * cdim;
+            const __nv_bfloat16* wk = (const __nv_bfloat16*)comp_wkv;
+            const __nv_bfloat16* wgt = (const __nv_bfloat16*)comp_wgate;
+            if (rem >= 8)      { compressor_proj_splitk_kernel<8><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 8; }
+            else if (rem >= 6) { compressor_proj_splitk_kernel<6><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 6; }
+            else if (rem >= 4) { compressor_proj_splitk_kernel<4><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 4; }
+            else if (rem >= 2) { compressor_proj_splitk_kernel<2><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 2; }
+            else               { compressor_proj_splitk_kernel<1><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 1; }
+        }
+    } else if (B >= 16 && (cdim % 128 == 0) && (dim % 128 == 0)) {
         int thr = mma_threads(B);
         dim3 g_mma(cdim / (thr / 2), (B + 31) / 32);
         bf16_mma_f32out_kernel<4><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wkv, dst_kv, B, cdim, dim);
@@ -1953,7 +2087,7 @@ extern "C" void v4_compressor_step(
             dst_kv, dst_sc, comp_ape, (const __nv_bfloat16*)comp_norm_w,
             d_cos, d_sin, d_kv_state, d_score_state, (__nv_bfloat16*)d_kv_cache,
             d_pos, d_seq_ids, n_full, head_dim, rope_dim, ratio, overlap,
-            win_ring, kv_stride_slots, eps);
+            win_ring, kv_stride_slots, eps, rotate);
         compressor_commit_prefill_epilogue_kernel<<<1, 512, 0, stream>>>(
             dst_kv, dst_sc, comp_ape, d_kv_state, d_score_state,
             d_pos, d_seq_ids, n_full, rem_tail, head_dim, ratio, overlap);
@@ -1962,7 +2096,7 @@ extern "C" void v4_compressor_step(
             dst_kv, dst_sc, nullptr, comp_ape, (const __nv_bfloat16*)comp_norm_w,
             d_cos, d_sin, d_kv_state, d_score_state, (__nv_bfloat16*)d_kv_cache,
             d_pos, d_seq_ids, B, head_dim, rope_dim, ratio, overlap,
-            win_ring, kv_stride_slots, eps);
+            win_ring, kv_stride_slots, eps, rotate);
     }
 }
 
@@ -1973,13 +2107,276 @@ extern "C" void v4_compressor_replay_subset(
     float* d_kv_state, float* d_score_state, void* d_kv_cache,
     const int32_t* d_pos, const int32_t* d_seq_ids,
     int n_keep, int head_dim, int rope_dim, int ratio, int overlap,
-    int win_ring, int kv_stride_slots, float eps, cudaStream_t stream) {
+    int win_ring, int kv_stride_slots, float eps, int rotate, cudaStream_t stream) {
     if (n_keep <= 0) return;
     compressor_commit_gpu_kernel<<<1, 512, 0, stream>>>(
         d_saved_kv, d_saved_sc, d_keep_idx, comp_ape, (const __nv_bfloat16*)comp_norm_w,
         d_cos, d_sin, d_kv_state, d_score_state, (__nv_bfloat16*)d_kv_cache,
         d_pos, d_seq_ids, n_keep, head_dim, rope_dim, ratio, overlap,
-        win_ring, kv_stride_slots, eps);
+        win_ring, kv_stride_slots, eps, rotate);
+}
+
+// ============================================================================
+// 11b. Lightning Indexer (ratio-4 layers): top-k compressed-slot selection
+//      score[t] = sum_h w_h * relu(q_h . k_t), q/k Hadamard-rotated + FP4-simulated (reference Indexer)
+// ============================================================================
+
+// One block (128 threads) per (token, head): RoPE on the last rope_dim dims, then Hadamard + FP4 sim.
+__global__ void indexer_q_prep_kernel(
+    __nv_bfloat16* __restrict__ q,              // [B, n_heads, 128] in/out
+    const float* __restrict__ cos_tab, const float* __restrict__ sin_tab,
+    const int32_t* __restrict__ pos_arr, int n_heads, int rope_dim) {
+    int b = blockIdx.y, h = blockIdx.x, tid = threadIdx.x;
+    __shared__ float rv[128];
+    __nv_bfloat16* qh = q + ((size_t)b * n_heads + h) * 128;
+    rv[tid] = __bfloat162float(qh[tid]);
+    __syncthreads();
+    int nope = 128 - rope_dim, half = rope_dim >> 1;
+    int pos = pos_arr[b];
+    if (tid < half) {
+        float c = cos_tab[(size_t)pos * half + tid];
+        float s = sin_tab[(size_t)pos * half + tid];
+        int i0 = nope + tid * 2;
+        float x0 = rv[i0], x1 = rv[i0 + 1];
+        rv[i0]     = bf16_round(x0 * c - x1 * s);
+        rv[i0 + 1] = bf16_round(x0 * s + x1 * c);
+    }
+    __syncthreads();
+    float v = idx_rotate_fp4_128(rv);
+    qh[tid] = __float2bfloat16(v);
+}
+
+// Head weights: w[b, h] = bf16(x[b] . Wp[h]) * scale. One warp per (token, head); 8 warps per block.
+__global__ void indexer_weights_kernel(
+    const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ wp,
+    float* __restrict__ w_out, int B, int n_heads, int dim, float scale) {
+    int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    int h = blockIdx.x * 8 + warp;
+    int b = blockIdx.y;
+    if (h >= n_heads) return;
+    const __nv_bfloat16* xr = x + (size_t)b * dim;
+    const __nv_bfloat16* wr = wp + (size_t)h * dim;
+    float acc = 0.0f;
+    for (int k = lane * 8; k < dim; k += 256) {
+        uint4 xv = __ldg(reinterpret_cast<const uint4*>(xr + k));
+        uint4 wv = __ldg(reinterpret_cast<const uint4*>(wr + k));
+        const __nv_bfloat162* xb = reinterpret_cast<const __nv_bfloat162*>(&xv);
+        const __nv_bfloat162* wb = reinterpret_cast<const __nv_bfloat162*>(&wv);
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            float2 xf = __bfloat1622float2(xb[i]);
+            float2 wf = __bfloat1622float2(wb[i]);
+            acc = fmaf(xf.x, wf.x, acc);
+            acc = fmaf(xf.y, wf.y, acc);
+        }
+    }
+    acc = warp_reduce_sum(acc);
+    if (lane == 0) w_out[(size_t)b * n_heads + h] = bf16_round(acc) * scale;
+}
+
+// Scores: grid (ceil(max_slots/256), rows). 4 warps, warp w owns heads [16w, 16w+16) of one token.
+// Tensor-core m16n8k16: A = q (16 heads x 128), B = k tile (64 slots x 128). Requires n_heads == 64.
+#define IDX_TILE 256
+__global__ void __launch_bounds__(128) indexer_score_kernel(
+    const __nv_bfloat16* __restrict__ Q,        // [B, 64, 128]
+    const float* __restrict__ Wt,               // [B, 64]
+    const __nv_bfloat16* __restrict__ idx_cache,// [max_seqs, idx_stride, 128]
+    const int32_t* __restrict__ pos_arr, const int32_t* __restrict__ seq_ids,
+    float* __restrict__ scores,                 // [rows, score_stride] (row-relative)
+    int row0, int ratio, int topk_k, int idx_stride, int score_stride) {
+    int r = blockIdx.y;
+    int b = row0 + r;
+    int n_comp = (pos_arr[b] + 1) / ratio;
+    int tile0 = blockIdx.x * IDX_TILE;
+    if (n_comp <= topk_k || tile0 >= n_comp) return;   // uniform per block
+
+    int tid = threadIdx.x, wid = tid >> 5, lane = tid & 31, g = lane >> 2, t = lane & 3;
+    __shared__ __nv_bfloat16 sm_k[64][136];
+    __shared__ float part[4][64];
+
+    // A fragments for 16 heads x 128 dims kept in registers (8 k-steps x 4 regs)
+    const __nv_bfloat16* qa = Q + ((size_t)b * 64 + wid * 16) * 128;
+    uint32_t af[8][4];
+    #pragma unroll
+    for (int ks = 0; ks < 8; ++ks) {
+        int k0 = ks * 16;
+        af[ks][0] = *reinterpret_cast<const uint32_t*>(qa + (size_t)g * 128 + k0 + t * 2);
+        af[ks][1] = *reinterpret_cast<const uint32_t*>(qa + (size_t)(g + 8) * 128 + k0 + t * 2);
+        af[ks][2] = *reinterpret_cast<const uint32_t*>(qa + (size_t)g * 128 + k0 + 8 + t * 2);
+        af[ks][3] = *reinterpret_cast<const uint32_t*>(qa + (size_t)(g + 8) * 128 + k0 + 8 + t * 2);
+    }
+    float wg  = Wt[(size_t)b * 64 + wid * 16 + g];
+    float wg8 = Wt[(size_t)b * 64 + wid * 16 + g + 8];
+    const __nv_bfloat16* kc = idx_cache + (size_t)seq_ids[b] * idx_stride * 128;
+    float* srow = scores + (size_t)r * score_stride;
+
+    for (int sub = 0; sub < IDX_TILE / 64; ++sub) {
+        int base = tile0 + sub * 64;
+        if (base >= n_comp) break;                       // uniform
+        for (int idx = tid; idx < 64 * 16; idx += 128) {
+            int j = idx >> 4, v = idx & 15;
+            uint4 val = make_uint4(0, 0, 0, 0);
+            if (base + j < n_comp) val = __ldg(reinterpret_cast<const uint4*>(kc + (size_t)(base + j) * 128 + (v << 3)));
+            *reinterpret_cast<uint4*>(&sm_k[j][v << 3]) = val;
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int nt = 0; nt < 8; ++nt) {
+            float c[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            #pragma unroll
+            for (int ks = 0; ks < 8; ++ks) {
+                int k0 = ks * 16;
+                uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sm_k[nt * 8 + g][k0 + t * 2]);
+                uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sm_k[nt * 8 + g][k0 + 8 + t * 2]);
+                asm volatile(
+                    "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                    "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+                    : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+                    : "r"(af[ks][0]), "r"(af[ks][1]), "r"(af[ks][2]), "r"(af[ks][3]), "r"(b0), "r"(b1));
+            }
+            float v0 = fmaxf(c[0], 0.0f) * wg + fmaxf(c[2], 0.0f) * wg8;  // col 2t
+            float v1 = fmaxf(c[1], 0.0f) * wg + fmaxf(c[3], 0.0f) * wg8;  // col 2t+1
+            #pragma unroll
+            for (int o = 4; o < 32; o <<= 1) {
+                v0 += __shfl_xor_sync(0xffffffff, v0, o);
+                v1 += __shfl_xor_sync(0xffffffff, v1, o);
+            }
+            if (g == 0) {
+                part[wid][nt * 8 + t * 2]     = v0;
+                part[wid][nt * 8 + t * 2 + 1] = v1;
+            }
+        }
+        __syncthreads();
+        if (tid < 64) {
+            int slot = base + tid;
+            if (slot < n_comp) srow[slot] = (part[0][tid] + part[1][tid]) + (part[2][tid] + part[3][tid]);
+        }
+        __syncthreads();
+    }
+}
+
+__device__ __forceinline__ uint32_t f32_order_key(float f) {
+    uint32_t u = __float_as_uint(f);
+    return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+}
+
+// Block-wide exclusive scan of v (512 threads). Returns the exclusive prefix; *total gets the block sum.
+__device__ __forceinline__ uint32_t block_excl_scan_512(uint32_t v, uint32_t* total) {
+    __shared__ uint32_t wsum[16];
+    int lane = threadIdx.x & 31, wid = threadIdx.x >> 5;
+    uint32_t x = v;
+    #pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        uint32_t y = __shfl_up_sync(0xffffffff, x, o);
+        if (lane >= o) x += y;
+    }
+    if (lane == 31) wsum[wid] = x;
+    __syncthreads();
+    if (wid == 0) {
+        uint32_t w = (lane < 16) ? wsum[lane] : 0u;
+        #pragma unroll
+        for (int o = 1; o < 16; o <<= 1) {
+            uint32_t y = __shfl_up_sync(0xffffffff, w, o);
+            if (lane >= o) w += y;
+        }
+        if (lane < 16) wsum[lane] = w;   // inclusive
+    }
+    __syncthreads();
+    uint32_t warp_off = (wid > 0) ? wsum[wid - 1] : 0u;
+    *total = wsum[15];
+    __syncthreads();
+    return warp_off + x - v;
+}
+
+// Top-k (k = topk_k) over row scores[0 .. n_comp) by 4-pass radix select. Deterministic output:
+// all keys above the threshold in index order, then threshold ties in index order. 512 threads per row.
+__global__ void __launch_bounds__(512) indexer_topk_kernel(
+    const float* __restrict__ scores, const int32_t* __restrict__ pos_arr,
+    int32_t* __restrict__ out, int row0, int ratio, int topk_k, int score_stride) {
+    int r = blockIdx.x;
+    int b = row0 + r;
+    int n = (pos_arr[b] + 1) / ratio;
+    int32_t* o = out + (size_t)b * topk_k;
+    int tid = threadIdx.x;
+    if (n <= topk_k) {
+        for (int i = tid; i < topk_k; i += blockDim.x) o[i] = (i < n) ? i : -1;
+        return;
+    }
+    const float* s = scores + (size_t)r * score_stride;
+    __shared__ uint32_t hist[256];
+    __shared__ uint32_t sh_prefix, sh_kk;
+    uint32_t prefix = 0, mask = 0;
+    uint32_t kk = (uint32_t)topk_k;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        for (int i = tid; i < 256; i += blockDim.x) hist[i] = 0;
+        __syncthreads();
+        for (int i = tid; i < n; i += blockDim.x) {
+            uint32_t key = f32_order_key(s[i]);
+            if ((key & mask) == prefix) atomicAdd(&hist[(key >> shift) & 255u], 1u);
+        }
+        __syncthreads();
+        if (tid == 0) {
+            uint32_t cum = 0;
+            int sel = 0;
+            for (int bin = 255; bin >= 0; --bin) {
+                uint32_t hcount = hist[bin];
+                if (cum + hcount >= kk) { sel = bin; break; }
+                cum += hcount;
+            }
+            sh_prefix = prefix | ((uint32_t)sel << shift);
+            sh_kk = kk - cum;
+        }
+        __syncthreads();
+        prefix = sh_prefix;
+        kk = sh_kk;
+        mask |= (255u << shift);
+        __syncthreads();
+    }
+    // prefix = threshold key T; kk = number of ties (key == T) to take; K - kk keys are > T.
+    uint32_t n_gt_total = (uint32_t)topk_k - kk;
+    uint32_t base_gt = 0, base_eq = 0;
+    for (int c0 = 0; c0 < n; c0 += 512) {
+        int i = c0 + tid;
+        uint32_t key = (i < n) ? f32_order_key(s[i]) : 0u;
+        uint32_t fgt = (i < n && key > prefix) ? 1u : 0u;
+        uint32_t feq = (i < n && key == prefix) ? 1u : 0u;
+        uint32_t tot;
+        uint32_t ex = block_excl_scan_512(fgt | (feq << 16), &tot);
+        if (fgt) o[base_gt + (ex & 0xFFFFu)] = i;
+        if (feq) {
+            uint32_t rk = base_eq + (ex >> 16);
+            if (rk < kk) o[n_gt_total + rk] = i;
+        }
+        base_gt += tot & 0xFFFFu;
+        base_eq += tot >> 16;
+    }
+}
+
+// Full indexer for one layer: q = wq_b(qr) with all 64 heads on each rank (no cross-rank reduce),
+// RoPE + Hadamard + FP4 sim, head weights, scores against the indexer cache, top-k per row.
+// Graph-capturable: all branching on positions happens on the GPU.
+extern "C" void v4_indexer_select(
+    const void* d_x_norm, const void* d_qr,
+    const uint8_t* wq_b_w, const uint8_t* wq_b_s, const void* weights_proj,
+    const float* d_cos, const float* d_sin,
+    const int32_t* d_pos, const int32_t* d_seq_ids,
+    const void* d_idx_cache, void* d_q_buf, float* d_w_buf, float* d_scores, int32_t* d_topk,
+    int B, int dim, int q_lora, int n_heads, int head_dim, int rope_dim, int ratio, int topk_k,
+    int idx_stride, int score_stride, int score_rows, cudaStream_t stream) {
+    v4_fp8_b128_gemm(d_qr, wq_b_w, wq_b_s, d_q_buf, B, n_heads * head_dim, q_lora, 0, stream);
+    indexer_q_prep_kernel<<<dim3(n_heads, B), 128, 0, stream>>>(
+        (__nv_bfloat16*)d_q_buf, d_cos, d_sin, d_pos, n_heads, rope_dim);
+    float wscale = rsqrtf((float)head_dim) * rsqrtf((float)n_heads);
+    indexer_weights_kernel<<<dim3((n_heads + 7) / 8, B), 256, 0, stream>>>(
+        (const __nv_bfloat16*)d_x_norm, (const __nv_bfloat16*)weights_proj, d_w_buf, B, n_heads, dim, wscale);
+    int n_tiles = (score_stride + IDX_TILE - 1) / IDX_TILE;
+    for (int r0 = 0; r0 < B; r0 += score_rows) {
+        int rows = (B - r0 < score_rows) ? (B - r0) : score_rows;
+        indexer_score_kernel<<<dim3(n_tiles, rows), 128, 0, stream>>>(
+            (const __nv_bfloat16*)d_q_buf, d_w_buf, (const __nv_bfloat16*)d_idx_cache,
+            d_pos, d_seq_ids, d_scores, r0, ratio, topk_k, idx_stride, score_stride);
+        indexer_topk_kernel<<<rows, 512, 0, stream>>>(d_scores, d_pos, d_topk, r0, ratio, topk_k, score_stride);
+    }
 }
 
 // ============================================================================
@@ -1996,7 +2393,9 @@ __global__ void mqa_attn_irope_kernel(
     const int32_t* __restrict__ seq_ids,
     const int32_t* __restrict__ seq_lens,       // max causal position inclusive (= pos[b])
     __nv_bfloat16* __restrict__ O,              // [B, n_heads, head_dim]
-    int n_heads, int head_dim, int rope_dim, int win_size, int win_ring, int ratio, int kv_stride_slots
+    int n_heads, int head_dim, int rope_dim, int win_size, int win_ring, int ratio, int kv_stride_slots,
+    const int32_t* __restrict__ comp_topk,      // [B, topk_k] indexer-selected compressed slots, or NULL
+    int topk_k
 ) {
     // One block (256 threads) per (token b, head h). Each thread holds 2 output dims (head_dim=512).
     int b = blockIdx.y;
@@ -2042,9 +2441,14 @@ __global__ void mqa_attn_irope_kernel(
     // 2. Compressed KV slots (when ratio > 0): slots [0 .. (max_p + 1) / ratio - 1]
     if (ratio > 0) {
         int n_comp = (max_p + 1) / ratio;
-        // Cap at index_topk (512) most recent if >512 (full Indexer hookable here)
-        int c_start = (n_comp > 512) ? (n_comp - 512) : 0;
-        for (int c = c_start; c < n_comp; ++c) {
+        // Indexer layers (comp_topk != NULL): attend to the top-k compressed slots the Lightning Indexer
+        // chose once n_comp > topk_k; below that, top-k selects every slot. Other layers attend to all.
+        bool use_topk = (comp_topk != nullptr) && (n_comp > topk_k);
+        int comp_cnt = use_topk ? topk_k : n_comp;
+        const int32_t* sel = use_topk ? (comp_topk + (size_t)b * topk_k) : nullptr;
+        for (int ci = 0; ci < comp_cnt; ++ci) {
+            int c = use_topk ? sel[ci] : ci;
+            if (c < 0) continue;
             const __nv_bfloat16* kv = kvc + (size_t)(win_ring + c) * head_dim;
             float k0 = __bfloat162float(kv[d0]);
             float k1 = __bfloat162float(kv[d1]);
@@ -2094,7 +2498,9 @@ __global__ void __launch_bounds__(256, 2) mqa_attn_irope_flash_kernel(
     const int32_t* __restrict__ seq_ids,
     const int32_t* __restrict__ seq_lens,
     __nv_bfloat16* __restrict__ O,              // [B, n_heads, 512]
-    int n_heads, int head_dim, int rope_dim, int win_size, int win_ring, int ratio, int kv_stride_slots
+    int n_heads, int head_dim, int rope_dim, int win_size, int win_ring, int ratio, int kv_stride_slots,
+    const int32_t* __restrict__ comp_topk,      // [B, topk_k] or NULL
+    int topk_k
 ) {
     int b = blockIdx.y;
     int h_base = blockIdx.x * 16;
@@ -2141,8 +2547,9 @@ __global__ void __launch_bounds__(256, 2) mqa_attn_irope_flash_kernel(
     int win_cnt = max_p - win_start + 1;
 
     int n_comp = (ratio > 0) ? ((max_p + 1) / ratio) : 0;
-    int c_start = (n_comp > 512) ? (n_comp - 512) : 0;
-    int comp_cnt = n_comp - c_start;
+    bool use_topk = (comp_topk != nullptr) && (n_comp > topk_k);
+    int comp_cnt = use_topk ? topk_k : n_comp;
+    const int32_t* sel = use_topk ? (comp_topk + (size_t)b * topk_k) : nullptr;
     int total_kv = win_cnt + comp_cnt;
 
     int kw = wid & 3;
@@ -2160,7 +2567,8 @@ __global__ void __launch_bounds__(256, 2) mqa_attn_irope_flash_kernel(
             uint4 val = make_uint4(0, 0, 0, 0);
             if (j < valid) {
                 int gi = tile_base + j;
-                int slot = (gi < win_cnt) ? ((win_start + gi) % win_ring) : (win_ring + c_start + (gi - win_cnt));
+                int slot = (gi < win_cnt) ? ((win_start + gi) % win_ring)
+                         : (win_ring + (use_topk ? sel[gi - win_cnt] : (gi - win_cnt)));
                 val = __ldg(reinterpret_cast<const uint4*>(kvc + (size_t)slot * 512 + (v << 3)));
             }
             *reinterpret_cast<uint4*>(&sm_kv[j][v << 3]) = val;
@@ -2285,20 +2693,21 @@ extern "C" void v4_mqa_attn_irope(
     const int32_t* d_pos, const int32_t* d_seq_ids, const int32_t* d_seq_lens,
     void* d_o,
     int B, int n_heads, int head_dim, int rope_dim, int win_size, int win_ring, int ratio, int kv_stride_slots,
+    const int32_t* d_comp_topk, int topk_k,
     cudaStream_t stream) {
     if (B >= 4 && head_dim == 512 && (n_heads % 16 == 0)) {
         dim3 grid(n_heads / 16, B);
         mqa_attn_irope_flash_kernel<<<grid, 256, 0, stream>>>(
             (const __nv_bfloat16*)d_q, (const __nv_bfloat16*)d_kv_cache, d_attn_sink,
             d_cos, d_sin, d_pos, d_seq_ids, d_seq_lens, (__nv_bfloat16*)d_o,
-            n_heads, head_dim, rope_dim, win_size, win_ring, ratio, kv_stride_slots);
+            n_heads, head_dim, rope_dim, win_size, win_ring, ratio, kv_stride_slots, d_comp_topk, topk_k);
         return;
     }
     dim3 grid(n_heads, B);
     mqa_attn_irope_kernel<<<grid, 256, 0, stream>>>(
         (const __nv_bfloat16*)d_q, (const __nv_bfloat16*)d_kv_cache, d_attn_sink,
         d_cos, d_sin, d_pos, d_seq_ids, d_seq_lens, (__nv_bfloat16*)d_o,
-        n_heads, head_dim, rope_dim, win_size, win_ring, ratio, kv_stride_slots);
+        n_heads, head_dim, rope_dim, win_size, win_ring, ratio, kv_stride_slots, d_comp_topk, topk_k);
 }
 
 // DSpark Attention: cached window [0..min(win, main_pos+1)) + all `blk` draft KV tokens

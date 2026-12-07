@@ -107,7 +107,7 @@ extern "C" {
         d_pos: *const i32, d_seq_ids: *const i32,
         d_save_kv: *mut f32, d_save_sc: *mut f32,
         b: c_int, dim: c_int, head_dim: c_int, rope_dim: c_int, ratio: c_int, overlap: c_int,
-        win_ring: c_int, kv_stride_slots: c_int, eps: f32, stream: CudaStream,
+        win_ring: c_int, kv_stride_slots: c_int, eps: f32, rotate: c_int, stream: CudaStream,
     );
     pub fn v4_compressor_replay_subset(
         d_saved_kv: *const f32, d_saved_sc: *const f32, d_keep_idx: *const i32,
@@ -116,7 +116,7 @@ extern "C" {
         d_kv_state: *mut f32, d_score_state: *mut f32, d_kv_cache: *mut c_void,
         d_pos: *const i32, d_seq_ids: *const i32,
         n_keep: c_int, head_dim: c_int, rope_dim: c_int, ratio: c_int, overlap: c_int,
-        win_ring: c_int, kv_stride_slots: c_int, eps: f32, stream: CudaStream,
+        win_ring: c_int, kv_stride_slots: c_int, eps: f32, rotate: c_int, stream: CudaStream,
     );
     pub fn v4_mqa_attn_irope(
         d_q: *const c_void, d_kv_cache: *const c_void, d_attn_sink: *const f32,
@@ -124,7 +124,17 @@ extern "C" {
         d_pos: *const i32, d_seq_ids: *const i32, d_seq_lens: *const i32,
         d_o: *mut c_void,
         b: c_int, n_heads: c_int, head_dim: c_int, rope_dim: c_int, win_size: c_int, win_ring: c_int, ratio: c_int, kv_stride_slots: c_int,
+        d_comp_topk: *const i32, topk_k: c_int,
         stream: CudaStream,
+    );
+    pub fn v4_indexer_select(
+        d_x_norm: *const c_void, d_qr: *const c_void,
+        wq_b_w: *const u8, wq_b_s: *const u8, weights_proj: *const c_void,
+        d_cos: *const f32, d_sin: *const f32,
+        d_pos: *const i32, d_seq_ids: *const i32,
+        d_idx_cache: *const c_void, d_q_buf: *mut c_void, d_w_buf: *mut f32, d_scores: *mut f32, d_topk: *mut i32,
+        b: c_int, dim: c_int, q_lora: c_int, n_heads: c_int, head_dim: c_int, rope_dim: c_int, ratio: c_int, topk_k: c_int,
+        idx_stride: c_int, score_stride: c_int, score_rows: c_int, stream: CudaStream,
     );
     pub fn v4_dspark_attn_irope(
         d_q: *const c_void, d_kv_cache: *const c_void, d_draft_kv: *const c_void, d_attn_sink: *const f32,

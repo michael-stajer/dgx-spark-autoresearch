@@ -32,6 +32,19 @@ pub struct KvLayerCache {
     pub comp_tmp_sc_save: Option<DevBuf>,
     pub win_ring: usize,
     pub kv_stride_slots: usize,
+    pub idx: Option<IdxLayerCache>,
+}
+
+/// Lightning Indexer state of a ratio-4 layer: its own compressor (head_dim 128) and compressed key cache.
+pub struct IdxLayerCache {
+    pub cache: DevBuf,      // [max_seqs, stride, index_head_dim] BF16 (Hadamard-rotated, FP4-simulated)
+    pub kv_state: DevBuf,
+    pub sc_state: DevBuf,
+    pub kv_snap: DevBuf,
+    pub sc_snap: DevBuf,
+    pub kv_save: DevBuf,
+    pub sc_save: DevBuf,
+    pub stride: usize,
 }
 
 pub struct Engine {
@@ -89,11 +102,18 @@ pub struct Engine {
     pub d_snap_srcs: DevBuf,
     pub d_snap_bytes: DevBuf,
     pub n_snap_bufs: usize,
-    pub graphs: RefCell<HashMap<(usize, bool), MainGraphSet>>,
+    pub graphs: RefCell<HashMap<(usize, bool, bool), MainGraphSet>>,
     pub mtp_graphs: RefCell<HashMap<usize, MainGraphSet>>,
     pub rollback_graphs: RefCell<HashMap<usize, V4CudaGraphExec>>,
     pub mtp_kv_graphs: RefCell<HashMap<usize, V4CudaGraphExec>>,
     pub use_graphs: bool,
+    pub use_indexer: bool,
+    pub idx_stride: usize,
+    pub idx_score_rows: usize,
+    pub d_idx_q: DevBuf,
+    pub d_idx_w: DevBuf,
+    pub d_idx_scores: DevBuf,
+    pub d_idx_topk: DevBuf,
 }
 
 pub const TOPK_K: usize = 64;
@@ -185,10 +205,27 @@ impl Engine {
             } else {
                 (None, None, None, None, None, None)
             };
+            let idx = if l.indexer.is_some() {
+                let id = cfg.index_head_dim;
+                let istride = max_seq_len / 4 + 4;
+                let n_state = max_seqs * 8 * (2 * id);
+                Some(IdxLayerCache {
+                    cache: DevBuf::alloc(max_seqs * istride * id * 2)?,
+                    kv_state: DevBuf::alloc(n_state * 4)?,
+                    sc_state: DevBuf::alloc(n_state * 4)?,
+                    kv_snap: DevBuf::alloc(n_state * 4)?,
+                    sc_snap: DevBuf::alloc(n_state * 4)?,
+                    kv_save: DevBuf::alloc(32 * 2 * id * 4)?,
+                    sc_save: DevBuf::alloc(32 * 2 * id * 4)?,
+                    stride: istride,
+                })
+            } else {
+                None
+            };
             main_kv.push(KvLayerCache {
                 kv_cache, comp_kv_state, comp_sc_state, comp_kv_snap, comp_sc_snap,
                 comp_tmp_kv_save, comp_tmp_sc_save,
-                win_ring: main_win_ring, kv_stride_slots: stride,
+                win_ring: main_win_ring, kv_stride_slots: stride, idx,
             });
         }
 
@@ -205,6 +242,7 @@ impl Engine {
                 comp_tmp_sc_save: None,
                 win_ring: cfg.sliding_window,
                 kv_stride_slots: stride,
+                idx: None,
             });
         }
 
@@ -227,6 +265,14 @@ impl Engine {
                 h_snap_srcs.push(st.ptr as *const c_void);
                 h_snap_bytes.push(st.bytes);
             }
+            if let Some(ix) = &kv.idx {
+                h_snap_dsts.push(ix.kv_snap.ptr);
+                h_snap_srcs.push(ix.kv_state.ptr as *const c_void);
+                h_snap_bytes.push(ix.kv_state.bytes);
+                h_snap_dsts.push(ix.sc_snap.ptr);
+                h_snap_srcs.push(ix.sc_state.ptr as *const c_void);
+                h_snap_bytes.push(ix.sc_state.bytes);
+            }
         }
         let n_snap_bufs = h_snap_dsts.len();
         let d_snap_dsts = DevBuf::alloc((n_snap_bufs * std::mem::size_of::<*mut c_void>()).max(16))?;
@@ -240,6 +286,12 @@ impl Engine {
             }
         }
 
+        let use_indexer = std::env::var("DSV4_INDEXER").map(|v| v != "0").unwrap_or(true);
+        let idx_stride = max_seq_len / 4 + 4;
+        let idx_score_rows = 256usize;
+        let ih = cfg.index_n_heads;
+        eprintln!("[engine] lightning indexer: {} (topk={}, heads={}, score rows/pass={idx_score_rows})",
+            if use_indexer { "on" } else { "off (ratio-4 layers attend to all compressed slots)" }, cfg.index_topk, ih);
         let mut eng = Self {
             cfg: cfg.clone(),
             weights,
@@ -300,6 +352,13 @@ impl Engine {
             rollback_graphs: RefCell::new(HashMap::new()),
             mtp_kv_graphs: RefCell::new(HashMap::new()),
             use_graphs: true,
+            use_indexer,
+            idx_stride,
+            idx_score_rows,
+            d_idx_q: DevBuf::alloc(max_batch * ih * cfg.index_head_dim * 2)?,
+            d_idx_w: DevBuf::alloc(max_batch * ih * 4)?,
+            d_idx_scores: DevBuf::alloc(idx_score_rows * idx_stride * 4)?,
+            d_idx_topk: DevBuf::alloc(max_batch * cfg.index_topk.max(1) * 4)?,
         };
         eng.reset_caches()?;
         unsafe { roce_barrier(eng.roce) };
@@ -352,7 +411,21 @@ impl Engine {
                             self.d_pos.ptr as *const i32, self.d_seq_ids.ptr as *const i32,
                             n_keep as c_int, cfg.head_dim as c_int, cfg.rope_head_dim as c_int,
                             comp.ratio as c_int, if comp.overlap { 1 } else { 0 },
-                            kv.win_ring as c_int, kv.kv_stride_slots as c_int, cfg.norm_eps, self.stream,
+                            kv.win_ring as c_int, kv.kv_stride_slots as c_int, cfg.norm_eps, 0, self.stream,
+                        );
+                    }
+                }
+                if let (Some(ixw), Some(ix)) = (&l.indexer, &self.main_kv[li].idx) {
+                    unsafe {
+                        v4_compressor_replay_subset(
+                            ix.kv_save.ptr as *const f32, ix.sc_save.ptr as *const f32,
+                            self.d_keep_idx.ptr as *const i32,
+                            ixw.comp.ape.ptr as *const f32, ixw.comp.norm.ptr,
+                            self.cos_comp.ptr as *const f32, self.sin_comp.ptr as *const f32,
+                            ix.kv_state.ptr as *mut f32, ix.sc_state.ptr as *mut f32, ix.cache.ptr,
+                            self.d_pos.ptr as *const i32, self.d_seq_ids.ptr as *const i32,
+                            n_keep as c_int, cfg.index_head_dim as c_int, cfg.rope_head_dim as c_int,
+                            4, 1, 0, ix.stride as c_int, cfg.norm_eps, 1, self.stream,
                         );
                     }
                 }
@@ -398,6 +471,14 @@ impl Engine {
                 let neg_inf = vec![f32::NEG_INFINITY; n];
                 sc.copy_h2d(0, unsafe { std::slice::from_raw_parts(neg_inf.as_ptr() as *const u8, sc.bytes) })?;
             }
+            if let Some(ix) = &kv.idx {
+                unsafe {
+                    v4_cuda_memset_async(ix.cache.ptr, 0, ix.cache.bytes, self.stream);
+                    v4_cuda_memset_async(ix.kv_state.ptr, 0, ix.kv_state.bytes, self.stream);
+                }
+                let neg_inf = vec![f32::NEG_INFINITY; ix.sc_state.bytes / 4];
+                ix.sc_state.copy_h2d(0, unsafe { std::slice::from_raw_parts(neg_inf.as_ptr() as *const u8, ix.sc_state.bytes) })?;
+            }
         }
         for kv in &self.mtp_kv {
             unsafe { v4_cuda_memset_async(kv.kv_cache.ptr, 0, kv.kv_cache.bytes, self.stream) };
@@ -422,6 +503,19 @@ impl Engine {
                 let per_seq = sc.bytes / self.max_seqs;
                 let neg_inf = vec![f32::NEG_INFINITY; per_seq / 4];
                 sc.copy_h2d(seq_id * per_seq, unsafe {
+                    std::slice::from_raw_parts(neg_inf.as_ptr() as *const u8, per_seq)
+                })?;
+            }
+            if let Some(ix) = &kv.idx {
+                let per_seq = ix.kv_state.bytes / self.max_seqs;
+                unsafe {
+                    v4_cuda_memset_async(
+                        (ix.kv_state.ptr as *mut u8).add(seq_id * per_seq) as *mut c_void,
+                        0, per_seq, self.stream,
+                    );
+                }
+                let neg_inf = vec![f32::NEG_INFINITY; per_seq / 4];
+                ix.sc_state.copy_h2d(seq_id * per_seq, unsafe {
                     std::slice::from_raw_parts(neg_inf.as_ptr() as *const u8, per_seq)
                 })?;
             }
@@ -648,7 +742,58 @@ impl Engine {
     }
 
 
-    fn enqueue_attn_segment(&self, li: usize, b: usize, capture_main_hidden: bool) {
+    /// Lightning Indexer for layer `li` (ratio-4 layers only): updates the indexer compressor and cache,
+    /// then writes the top-k compressed slots per row to d_idx_topk. Returns the top-k pointer for the
+    /// attention kernel, or null when the layer has no indexer (attention then reads all compressed slots).
+    /// Needs d_x_norm (attention input) and d_qr (q_norm output) for this layer. `save` keeps the
+    /// projected compressor inputs for speculative rollback (B <= 32 only).
+    /// `select` = false skips the scoring and top-k (every row has at most index_topk compressed slots,
+    /// so attention reads them all; the result is the same).
+    fn enqueue_indexer(&self, li: usize, b: usize, save: bool, select: bool) -> *const i32 {
+        let cfg = &self.cfg;
+        let l = &self.weights.layers[li];
+        let (ixw, ix) = match (&l.indexer, &self.main_kv[li].idx) {
+            (Some(w), Some(c)) => (w, c),
+            _ => return std::ptr::null(),
+        };
+        let (save_kv, save_sc) = if save {
+            (ix.kv_save.ptr as *mut f32, ix.sc_save.ptr as *mut f32)
+        } else {
+            (std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        unsafe {
+            v4_compressor_step(
+                self.d_x_norm.ptr,
+                ixw.comp.wkv.ptr, ixw.comp.wgate.ptr, ixw.comp.ape.ptr as *const f32, ixw.comp.norm.ptr,
+                self.cos_comp.ptr as *const f32, self.sin_comp.ptr as *const f32,
+                ix.kv_state.ptr as *mut f32, ix.sc_state.ptr as *mut f32, ix.cache.ptr,
+                self.d_pos.ptr as *const i32, self.d_seq_ids.ptr as *const i32,
+                save_kv, save_sc,
+                b as c_int, cfg.dim as c_int, cfg.index_head_dim as c_int, cfg.rope_head_dim as c_int,
+                4, 1, 0, ix.stride as c_int, cfg.norm_eps, 1, self.stream,
+            );
+        }
+        if !self.use_indexer || !select {
+            return std::ptr::null();
+        }
+        unsafe {
+            v4_indexer_select(
+                self.d_x_norm.ptr, self.d_qr.ptr,
+                ixw.wq_b.w.ptr as *const u8, ixw.wq_b.s.ptr as *const u8, ixw.weights_proj.ptr,
+                self.cos_comp.ptr as *const f32, self.sin_comp.ptr as *const f32,
+                self.d_pos.ptr as *const i32, self.d_seq_ids.ptr as *const i32,
+                ix.cache.ptr, self.d_idx_q.ptr, self.d_idx_w.ptr as *mut f32,
+                self.d_idx_scores.ptr as *mut f32, self.d_idx_topk.ptr as *mut i32,
+                b as c_int, cfg.dim as c_int, cfg.q_lora_rank as c_int,
+                cfg.index_n_heads as c_int, cfg.index_head_dim as c_int, cfg.rope_head_dim as c_int,
+                4, cfg.index_topk as c_int,
+                ix.stride as c_int, self.idx_stride as c_int, self.idx_score_rows as c_int, self.stream,
+            );
+        }
+        self.d_idx_topk.ptr as *const i32
+    }
+
+    fn enqueue_attn_segment(&self, li: usize, b: usize, capture_main_hidden: bool, idx_select: bool) {
         let cfg = &self.cfg;
         let l = &self.weights.layers[li];
         let kv = &self.main_kv[li];
@@ -738,16 +883,18 @@ impl Engine {
                     save_kv, save_sc,
                     b as c_int, cfg.dim as c_int, cfg.head_dim as c_int, cfg.rope_head_dim as c_int,
                     comp.ratio as c_int, if comp.overlap { 1 } else { 0 },
-                    kv.win_ring as c_int, kv.kv_stride_slots as c_int, cfg.norm_eps, self.stream,
+                    kv.win_ring as c_int, kv.kv_stride_slots as c_int, cfg.norm_eps, 0, self.stream,
                 );
             }
+            let topk_ptr = self.enqueue_indexer(li, b, capture_main_hidden, idx_select);
             v4_mqa_attn_irope(
                 self.d_q.ptr, kv.kv_cache.ptr, l.attn_sink.ptr as *const f32,
                 cos_p, sin_p,
                 self.d_pos.ptr as *const i32, self.d_seq_ids.ptr as *const i32, self.d_seq_lens.ptr as *const i32,
                 self.d_o.ptr,
                 b as c_int, local_heads as c_int, cfg.head_dim as c_int, cfg.rope_head_dim as c_int,
-                cfg.sliding_window as c_int, kv.win_ring as c_int, l.compress_ratio as c_int, kv.kv_stride_slots as c_int, self.stream,
+                cfg.sliding_window as c_int, kv.win_ring as c_int, l.compress_ratio as c_int, kv.kv_stride_slots as c_int,
+                topk_ptr, cfg.index_topk as c_int, self.stream,
             );
             v4_grouped_wo_a_fp8(
                 self.d_o.ptr, l.wo_a.w.ptr as *const u8, l.wo_a.s.ptr as *const u8, self.d_o_proj.ptr,
@@ -857,7 +1004,7 @@ impl Engine {
         }
     }
 
-    fn capture_main_graphs(&self, b: usize, capture_main_hidden: bool) -> MainGraphSet {
+    fn capture_main_graphs(&self, b: usize, capture_main_hidden: bool, idx_select: bool) -> MainGraphSet {
         let n_layers = self.cfg.n_layers;
         let mut attn_graphs = Vec::with_capacity(n_layers);
         let mut ffn_graphs = Vec::with_capacity(n_layers);
@@ -866,7 +1013,7 @@ impl Engine {
         for li in 0..n_layers {
             unsafe {
                 assert_eq!(v4_cuda_stream_begin_capture(self.stream), 0);
-                self.enqueue_attn_segment(li, b, capture_main_hidden);
+                self.enqueue_attn_segment(li, b, capture_main_hidden, idx_select);
                 let g = v4_cuda_stream_end_capture_instantiate(self.stream);
                 assert!(!g.is_null(), "attn graph capture failed at layer {li}");
                 attn_graphs.push(g);
@@ -914,6 +1061,9 @@ impl Engine {
         let b = tok_ids.len();
         assert!(b > 0 && b <= self.max_batch);
         let cfg = &self.cfg;
+        // Indexer top-k only matters once a row has more than index_topk compressed (ratio-4) slots.
+        let idx_select = self.use_indexer
+            && pos.iter().any(|&p| (p.max(0) as usize + 1) / 4 > cfg.index_topk);
         let local_heads = cfg.n_heads / 2;
         let local_groups = cfg.o_groups / 2;
         let d_tx = unsafe { roce_tx_dev_ptr(self.roce) };
@@ -927,9 +1077,9 @@ impl Engine {
         }
 
         if self.use_graphs && !profile_breakdown && logits_mode == 2 && b <= 32 {
-            let key = (b, capture_main_hidden);
+            let key = (b, capture_main_hidden, idx_select);
             if !self.graphs.borrow().contains_key(&key) {
-                let gset = self.capture_main_graphs(b, capture_main_hidden);
+                let gset = self.capture_main_graphs(b, capture_main_hidden, idx_select);
                 self.graphs.borrow_mut().insert(key, gset);
             }
             let gmap = self.graphs.borrow();
@@ -1040,10 +1190,11 @@ impl Engine {
                         save_kv, save_sc,
                         b as c_int, cfg.dim as c_int, cfg.head_dim as c_int, cfg.rope_head_dim as c_int,
                         comp.ratio as c_int, if comp.overlap { 1 } else { 0 },
-                        kv.win_ring as c_int, kv.kv_stride_slots as c_int, cfg.norm_eps, self.stream,
+                        kv.win_ring as c_int, kv.kv_stride_slots as c_int, cfg.norm_eps, 0, self.stream,
                     );
                 }
             }
+            let topk_ptr = self.enqueue_indexer(li, b, capture_main_hidden && b <= 32, idx_select);
             tock(t0, &mut t_comp, self.stream);
 
             let t0 = tick(profile_breakdown, self.stream);
@@ -1054,7 +1205,8 @@ impl Engine {
                     self.d_pos.ptr as *const i32, self.d_seq_ids.ptr as *const i32, self.d_seq_lens.ptr as *const i32,
                     self.d_o.ptr,
                     b as c_int, local_heads as c_int, cfg.head_dim as c_int, cfg.rope_head_dim as c_int,
-                    cfg.sliding_window as c_int, kv.win_ring as c_int, l.compress_ratio as c_int, kv.kv_stride_slots as c_int, self.stream,
+                    cfg.sliding_window as c_int, kv.win_ring as c_int, l.compress_ratio as c_int, kv.kv_stride_slots as c_int,
+                    topk_ptr, cfg.index_topk as c_int, self.stream,
                 );
             }
             tock(t0, &mut t_mqa, self.stream);

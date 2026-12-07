@@ -36,6 +36,9 @@ pub struct ModelConfig {
     pub dspark_noise_token_id: i32,
     pub dspark_target_layer_ids: Vec<usize>,
     pub dspark_markov_rank: usize,
+    pub index_n_heads: usize,
+    pub index_head_dim: usize,
+    pub index_topk: usize,
 }
 
 impl ModelConfig {
@@ -88,6 +91,9 @@ impl ModelConfig {
             dspark_noise_token_id: get_u("dspark_noise_token_id", 128799) as i32,
             dspark_target_layer_ids,
             dspark_markov_rank: get_u("dspark_markov_rank", 256),
+            index_n_heads: get_u("index_n_heads", 64),
+            index_head_dim: get_u("index_head_dim", 128),
+            index_topk: get_u("index_topk", 512),
         })
     }
 }

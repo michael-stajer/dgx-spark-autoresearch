@@ -132,7 +132,7 @@ void v4_compressor_step(
     float* d_save_kv,           // [B, cdim] F32 or NULL
     float* d_save_sc,           // [B, cdim] F32 or NULL
     int B, int dim, int head_dim, int rope_dim, int ratio, int overlap,
-    int win_ring, int kv_stride_slots, float eps, cudaStream_t stream);
+    int win_ring, int kv_stride_slots, float eps, int rotate, cudaStream_t stream);
 
 // Replay compressor commit for only accepted subset indices after speculative verify rollback
 void v4_compressor_replay_subset(
@@ -148,7 +148,7 @@ void v4_compressor_replay_subset(
     const int32_t* d_pos,       // [n_keep]
     const int32_t* d_seq_ids,   // [n_keep]
     int n_keep, int head_dim, int rope_dim, int ratio, int overlap,
-    int win_ring, int kv_stride_slots, float eps, cudaStream_t stream);
+    int win_ring, int kv_stride_slots, float eps, int rotate, cudaStream_t stream);
 
 // MQA Sparse Attention + attn_sink + fused inverse RoPE on output [B, n_heads, head_dim]
 // Attends to causal sliding window [max(0, max_p-win_size+1)..max_p] indexed via p % win_ring,
@@ -163,7 +163,19 @@ void v4_mqa_attn_irope(
     const int32_t* d_seq_lens,  // [B] max valid causal position for this token (= pos[b] for decode/causal)
     void* d_o,                  // [B, n_heads, head_dim] BF16
     int B, int n_heads, int head_dim, int rope_dim, int win_size, int win_ring, int ratio, int kv_stride_slots,
+    const int32_t* d_comp_topk,  // [B, topk_k] Lightning Indexer selection for ratio-4 layers, or NULL
+    int topk_k,
     cudaStream_t stream);
+
+// Lightning Indexer: per-row top-k compressed slots for a ratio-4 layer (reference inference/model.py Indexer)
+void v4_indexer_select(
+    const void* d_x_norm, const void* d_qr,
+    const uint8_t* wq_b_w, const uint8_t* wq_b_s, const void* weights_proj,
+    const float* d_cos, const float* d_sin,
+    const int32_t* d_pos, const int32_t* d_seq_ids,
+    const void* d_idx_cache, void* d_q_buf, float* d_w_buf, float* d_scores, int32_t* d_topk,
+    int B, int dim, int q_lora, int n_heads, int head_dim, int rope_dim, int ratio, int topk_k,
+    int idx_stride, int score_stride, int score_rows, cudaStream_t stream);
 
 // DSpark Attention: attends to cached main KV window [0..win) + block_size draft KV tokens [B, head_dim]
 void v4_dspark_attn_irope(
