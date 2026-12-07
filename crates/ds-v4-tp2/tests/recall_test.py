@@ -2,9 +2,9 @@
 """Long-prompt recall test for the DeepSeek-V4 engine (stdlib only).
 
 Hides 5 access codes at 10/30/50/70/90% depth in filler text and asks for all of them.
-Usage: recall_test.py URL [approx_tokens ...]   (no API key needed for a test instance)
+Usage: recall_test.py URL [approx_tokens ...]   (set RECALL_KEY to send a Bearer key)
 """
-import json, random, sys, time, urllib.request
+import json, os, random, sys, time, urllib.request
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8010"
 SIZES = [int(x) for x in sys.argv[2:]] or [1200, 2900, 6000, 11000, 28000, 58000]
@@ -58,7 +58,8 @@ def ask(prompt, max_tokens=200):
     body = {"model": "deepseek-v4-flash", "messages": [{"role": "user", "content": prompt}],
             "max_tokens": max_tokens, "temperature": 0, "chat_template_kwargs": {"thinking": False}}
     req = urllib.request.Request(URL + "/v1/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json",
+                                          **({"Authorization": "Bearer " + os.environ["RECALL_KEY"]} if os.environ.get("RECALL_KEY") else {})})
     t0 = time.time()
     with urllib.request.urlopen(req, timeout=900) as r:
         out = json.loads(r.read())
