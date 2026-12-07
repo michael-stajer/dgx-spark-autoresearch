@@ -2030,8 +2030,8 @@ extern "C" void v4_compressor_step(
     ensure_comp_tmp();
     float* dst_kv = d_save_kv ? d_save_kv : g_comp_tmp_kv;
     float* dst_sc = d_save_sc ? d_save_sc : g_comp_tmp_sc;
-    if (cdim <= 512 && B <= 32 && (dim % 1024 == 0)) {
-        // Narrow (indexer) compressor at decode/verify sizes: split-K keeps enough warps in flight.
+    if (cdim <= 256 && B <= 32 && (dim % 1024 == 0)) {
+        // Narrow (indexer, cdim 256) compressor only; main compressors keep their kernels (bit-identical output) at decode/verify sizes: split-K keeps enough warps in flight.
         int done = 0;
         while (done < B) {
             int rem = B - done;
