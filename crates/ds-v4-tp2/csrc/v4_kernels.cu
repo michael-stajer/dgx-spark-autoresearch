@@ -3416,6 +3416,7 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
     const int32_t* __restrict__ sorted_slots,
     const int32_t* __restrict__ num_unique_ptr,
     float* __restrict__ out_fp32,
+    float* __restrict__ part,
     int topk, int dim, int inter_local
 ) {
     int u = blockIdx.y;
@@ -3531,14 +3532,24 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
             int m0 = mt * 8 + t * 2;
             int m1 = m0 + 1;
             if (m0 < m_cnt) {
-                int tk = sm_toks[m0];
-                if (row0 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row0], acc[mt][0]);
-                if (row1 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row1], acc[mt][2]);
+                int tk = sm_toks[m0]; int sl = sm_slots[m0];
+                if (part) {
+                    if (row0 < dim) part[(size_t)sl * dim + row0] = acc[mt][0];
+                    if (row1 < dim) part[(size_t)sl * dim + row1] = acc[mt][2];
+                } else {
+                    if (row0 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row0], acc[mt][0]);
+                    if (row1 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row1], acc[mt][2]);
+                }
             }
             if (m1 < m_cnt) {
-                int tk = sm_toks[m1];
-                if (row0 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row0], acc[mt][1]);
-                if (row1 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row1], acc[mt][3]);
+                int tk = sm_toks[m1]; int sl = sm_slots[m1];
+                if (part) {
+                    if (row0 < dim) part[(size_t)sl * dim + row0] = acc[mt][1];
+                    if (row1 < dim) part[(size_t)sl * dim + row1] = acc[mt][3];
+                } else {
+                    if (row0 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row0], acc[mt][1]);
+                    if (row1 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row1], acc[mt][3]);
+                }
             }
         }
         __syncthreads();
@@ -3984,6 +3995,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
     const int32_t* __restrict__ sorted_slots,
     const int32_t* __restrict__ num_unique_ptr,
     float* __restrict__ out_fp32,          // [B, dim] FP32 (atomicAdd)
+    float* __restrict__ part,              // [B*topk, dim] or null
     int topk, int dim, int inter_local
 ) {
     int u = blockIdx.y;
@@ -4039,8 +4051,11 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
         float v0 = warp_reduce_sum((sf0.x + sf0.y) * sc0);
         float v1 = warp_reduce_sum((sf1.x + sf1.y) * sc1);
         if (lane == 0) {
+            if (part) { part[(size_t)slot * dim + row0] = v0; part[(size_t)slot * dim + row0 + 1] = v1; }
+            else {
             atomicAdd(&out_fp32[(size_t)tok * dim + row0], v0);
             atomicAdd(&out_fp32[(size_t)tok * dim + row0 + 1], v1);
+            }
         }
         return;
     }
@@ -4086,11 +4101,24 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
             float v0 = warp_reduce_sum((sf0.x + sf0.y) * sc0);
             float v1 = warp_reduce_sum((sf1.x + sf1.y) * sc1);
             if (lane == 0) {
+                if (part) { part[(size_t)slots[m] * dim + row0] = v0; part[(size_t)slots[m] * dim + row0 + 1] = v1; }
+                else {
                 atomicAdd(&out_fp32[(size_t)toks[m] * dim + row0], v0);
                 atomicAdd(&out_fp32[(size_t)toks[m] * dim + row0 + 1], v1);
+                }
             }
         }
     }
+}
+
+// Deterministic MoE w2 reduce: fixed k order 0..topk-1 per (token,row), then add to BF16 out.
+__global__ void moe_w2_reduce_add_bf16_kernel(const float* __restrict__ part, __nv_bfloat16* __restrict__ dst, int n, int topk, int dim) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int tok = i / dim, row = i - tok * dim;
+    float a = 0.0f;
+    for (int k = 0; k < topk; ++k) a += part[((size_t)tok * topk + k) * dim + row];
+    dst[i] = __float2bfloat16(__bfloat162float(dst[i]) + a);
 }
 
 __global__ void fp32_add_to_bf16_kernel(const float* __restrict__ src, __nv_bfloat16* __restrict__ dst, int n) {
@@ -4112,7 +4140,10 @@ extern "C" void v4_moe_fp4_w2_add(
             (__nv_bfloat16*)d_out_bf16, topk, dim, inter_local);
     } else {
         ensure_moe_dedup_scratch();
-        cudaMemsetAsync(g_moe_w2_fp32, 0, (size_t)B * dim * sizeof(float), stream);
+        static int det_on = [](){ const char* e = getenv("DSV4_MOE_DET"); return (e && e[0]=='0') ? 0 : 1; }();
+        int use_part = det_on && ((size_t)B * topk * dim <= 4096ULL * 4096);
+        float* part = use_part ? g_moe_w2_fp32 : nullptr;
+        if (!use_part) cudaMemsetAsync(g_moe_w2_fp32, 0, (size_t)B * dim * sizeof(float), stream);
         int total_slots = B * topk;
         int max_u = (total_slots < 256) ? total_slots : 256;
         if (B >= 32 && (dim % 64 == 0) && (inter_local % 128 == 0)) {
@@ -4120,17 +4151,18 @@ extern "C" void v4_moe_fp4_w2_add(
             moe_fp4_w2_mma_kernel<4><<<grid, 128, 0, stream>>>(
                 (const __half*)d_inter_fp16, w2_base, s2_base,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
-                g_moe_w2_fp32, topk, dim, inter_local);
+                g_moe_w2_fp32, part, topk, dim, inter_local);
         } else {
             // 4 warps/block x 2 rows/warp = 8 rows/block!
             dim3 grid((dim + 7) / 8, max_u);
             moe_fp4_w2_dedup_kernel<<<grid, 128, 0, stream>>>(
                 (const __half*)d_inter_fp16, w2_base, s2_base,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
-                g_moe_w2_fp32, topk, dim, inter_local);
+                g_moe_w2_fp32, part, topk, dim, inter_local);
         }
         int tot = B * dim;
-        fp32_add_to_bf16_kernel<<<(tot + 255) / 256, 256, 0, stream>>>(g_moe_w2_fp32, (__nv_bfloat16*)d_out_bf16, tot);
+        if (use_part) moe_w2_reduce_add_bf16_kernel<<<(tot + 255) / 256, 256, 0, stream>>>(part, (__nv_bfloat16*)d_out_bf16, tot, topk, dim);
+        else fp32_add_to_bf16_kernel<<<(tot + 255) / 256, 256, 0, stream>>>(g_moe_w2_fp32, (__nv_bfloat16*)d_out_bf16, tot);
     }
 }
 
