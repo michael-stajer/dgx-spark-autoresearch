@@ -1020,6 +1020,15 @@ static int mma_threads(int B) {
     return B <= 64 ? env : 256;
 }
 
+// R1: batch size at which the dense GEMM wrappers switch from the chunk kernels (row results do not depend on
+// the chunk split) to the tensor-core kernels. Default 16 keeps the old behaviour. DSV4_MMA_MIN_B=64 keeps
+// every decode verify width (up to 24 rows) on the chunk kernels so the verify row count cannot change tokens.
+static int mma_min_b() {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("DSV4_MMA_MIN_B"); v = e ? atoi(e) : 16; if (v < 1) v = 16; }
+    return v;
+}
+
 // H15: software-pipelined main loop shared by fp8_b128_mma_kernel and grouped_wo_a_mma_kernel.
 // Same per-output math and accumulate order as before (bit-identical). Changes: the weights and X rows for
 // K-block kb+1 are loaded into registers before the MMAs of block kb, X shared memory is double buffered,
@@ -1277,7 +1286,7 @@ static void dispatch_fp8_b128(
     const void* d_x, const uint8_t* W, const uint8_t* S, __nv_bfloat16* Y,
     int B, int N, int K, cudaStream_t stream) {
     const __nv_bfloat16* X = (const __nv_bfloat16*)d_x;
-    if (B >= 16 && (N % 128 == 0) && (K % 128 == 0)) {
+    if (B >= mma_min_b() && (N % 128 == 0) && (K % 128 == 0)) {
         int thr = mma_threads(B);
         dim3 grid(N / (thr / 2), (B + 31) / 32);
         fp8_b128_mma_kernel<4, ACCUM><<<grid, thr, 0, stream>>>(X, W, S, Y, B, N, K);
@@ -1442,7 +1451,7 @@ extern "C" void v4_grouped_wo_a_fp8(
     int B, int G, int R, int D_in, cudaStream_t stream) {
     const __nv_bfloat16* O = (const __nv_bfloat16*)d_o;
     __nv_bfloat16* Y = (__nv_bfloat16*)d_y;
-    if (B >= 16 && (R % 128 == 0) && (D_in % 128 == 0)) {
+    if (B >= mma_min_b() && (R % 128 == 0) && (D_in % 128 == 0)) {
         int thr = mma_threads(B);
         dim3 grid((G * R) / (thr / 2), (B + 31) / 32);
         grouped_wo_a_mma_kernel<4><<<grid, thr, 0, stream>>>(O, d_w, d_s, Y, B, G, R, D_in);
@@ -2046,7 +2055,7 @@ extern "C" void v4_compressor_step(
             else if (rem >= 2) { compressor_proj_splitk_kernel<2><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 2; }
             else               { compressor_proj_splitk_kernel<1><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 1; }
         }
-    } else if (B >= 16 && (cdim % 128 == 0) && (dim % 128 == 0)) {
+    } else if (B >= mma_min_b() && (cdim % 128 == 0) && (dim % 128 == 0)) {
         int thr = mma_threads(B);
         dim3 g_mma(cdim / (thr / 2), (B + 31) / 32);
         bf16_mma_f32out_kernel<4><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wkv, dst_kv, B, cdim, dim);
@@ -3013,7 +3022,7 @@ extern "C" void v4_moe_gate(
         return;
     }
     ensure_gate_scratch();
-    if (B >= 16 && (n_experts % 128 == 0) && (dim % 128 == 0)) {
+    if (B >= mma_min_b() && (n_experts % 128 == 0) && (dim % 128 == 0)) {
         int thr = mma_threads(B);
         dim3 g_mma(n_experts / (thr / 2), (B + 31) / 32);
         bf16_mma_f32out_kernel<4, true><<<g_mma, thr, 0, stream>>>(X, W, g_gate_scores, B, n_experts, dim);
@@ -3182,7 +3191,7 @@ extern "C" void v4_shared_fp8_w13_swiglu(
     void* d_inter, int B, int inter_local, int dim, float swiglu_limit, cudaStream_t stream) {
     const __nv_bfloat16* X = (const __nv_bfloat16*)d_x;
     __nv_bfloat16* Y = (__nv_bfloat16*)d_inter;
-    if (B >= 16 && (inter_local % 128 == 0) && (dim % 128 == 0)) {
+    if (B >= mma_min_b() && (inter_local % 128 == 0) && (dim % 128 == 0)) {
         ensure_sh_w3_tmp();
         int thr = mma_threads(B);
         dim3 g_mma(inter_local / (thr / 2), (B + 31) / 32);
