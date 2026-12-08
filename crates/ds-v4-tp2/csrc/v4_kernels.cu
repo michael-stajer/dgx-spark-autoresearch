@@ -1029,6 +1029,22 @@ static int mma_min_b() {
     return v;
 }
 
+// R1f: number of 8-row batch tiles per CTA in the tensor-core GEMMs. The kernels used MT=4 (32 batch rows) for every
+// B, so 6 verify rows (C=1) or 24 rows (C=4) padded to 32 and paid for the empty tiles in X loads, shared memory and
+// MMAs. Each batch row is its own MMA column and keeps its own accumulators, so the per-row math and accumulate order
+// do not depend on MT: the output is bit-identical. B > 32 (prefill) keeps MT=4. DSV4_MMA_MT_FIT=0 restores MT=4.
+static int mma_mt(int B) {
+    static int fit = -1;
+    if (fit < 0) { const char* e = getenv("DSV4_MMA_MT_FIT"); fit = (e && e[0] == '0') ? 0 : 1; }
+    if (!fit || B > 32) return 4;
+    return (B + 7) / 8;
+}
+#define MMA_MT_SWITCH(MTV, ...) do { switch (MTV) { \
+    case 1: { constexpr int MT_ = 1; __VA_ARGS__; } break; \
+    case 2: { constexpr int MT_ = 2; __VA_ARGS__; } break; \
+    case 3: { constexpr int MT_ = 3; __VA_ARGS__; } break; \
+    default: { constexpr int MT_ = 4; __VA_ARGS__; } break; } } while (0)
+
 // H15: software-pipelined main loop shared by fp8_b128_mma_kernel and grouped_wo_a_mma_kernel.
 // Same per-output math and accumulate order as before (bit-identical). Changes: the weights and X rows for
 // K-block kb+1 are loaded into registers before the MMAs of block kb, X shared memory is double buffered,
@@ -1288,8 +1304,9 @@ static void dispatch_fp8_b128(
     const __nv_bfloat16* X = (const __nv_bfloat16*)d_x;
     if (B >= mma_min_b() && (N % 128 == 0) && (K % 128 == 0)) {
         int thr = mma_threads(B);
-        dim3 grid(N / (thr / 2), (B + 31) / 32);
-        fp8_b128_mma_kernel<4, ACCUM><<<grid, thr, 0, stream>>>(X, W, S, Y, B, N, K);
+        int mt = mma_mt(B);
+        dim3 grid(N / (thr / 2), (B + mt * 8 - 1) / (mt * 8));
+        MMA_MT_SWITCH(mt, (fp8_b128_mma_kernel<MT_, ACCUM><<<grid, thr, 0, stream>>>(X, W, S, Y, B, N, K)));
         return;
     }
     int threads = 128;
@@ -1453,8 +1470,9 @@ extern "C" void v4_grouped_wo_a_fp8(
     __nv_bfloat16* Y = (__nv_bfloat16*)d_y;
     if (B >= mma_min_b() && (R % 128 == 0) && (D_in % 128 == 0)) {
         int thr = mma_threads(B);
-        dim3 grid((G * R) / (thr / 2), (B + 31) / 32);
-        grouped_wo_a_mma_kernel<4><<<grid, thr, 0, stream>>>(O, d_w, d_s, Y, B, G, R, D_in);
+        int mt = mma_mt(B);
+        dim3 grid((G * R) / (thr / 2), (B + mt * 8 - 1) / (mt * 8));
+        MMA_MT_SWITCH(mt, (grouped_wo_a_mma_kernel<MT_><<<grid, thr, 0, stream>>>(O, d_w, d_s, Y, B, G, R, D_in)));
         return;
     }
     int warps_per_blk = 4;
@@ -2057,9 +2075,10 @@ extern "C" void v4_compressor_step(
         }
     } else if (B >= mma_min_b() && (cdim % 128 == 0) && (dim % 128 == 0)) {
         int thr = mma_threads(B);
-        dim3 g_mma(cdim / (thr / 2), (B + 31) / 32);
-        bf16_mma_f32out_kernel<4><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wkv, dst_kv, B, cdim, dim);
-        bf16_mma_f32out_kernel<4><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wgate, dst_sc, B, cdim, dim);
+        int mt = mma_mt(B);
+        dim3 g_mma(cdim / (thr / 2), (B + mt * 8 - 1) / (mt * 8));
+        MMA_MT_SWITCH(mt, (bf16_mma_f32out_kernel<MT_><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wkv, dst_kv, B, cdim, dim)));
+        MMA_MT_SWITCH(mt, (bf16_mma_f32out_kernel<MT_><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wgate, dst_sc, B, cdim, dim)));
     } else {
     int done = 0;
     while (done < B) {
@@ -3024,8 +3043,9 @@ extern "C" void v4_moe_gate(
     ensure_gate_scratch();
     if (B >= mma_min_b() && (n_experts % 128 == 0) && (dim % 128 == 0)) {
         int thr = mma_threads(B);
-        dim3 g_mma(n_experts / (thr / 2), (B + 31) / 32);
-        bf16_mma_f32out_kernel<4, true><<<g_mma, thr, 0, stream>>>(X, W, g_gate_scores, B, n_experts, dim);
+        int mt = mma_mt(B);
+        dim3 g_mma(n_experts / (thr / 2), (B + mt * 8 - 1) / (mt * 8));
+        MMA_MT_SWITCH(mt, (bf16_mma_f32out_kernel<MT_, true><<<g_mma, thr, 0, stream>>>(X, W, g_gate_scores, B, n_experts, dim)));
     } else {
     int grid = (n_experts + 3) / 4; // 64 blocks x 4 warps = 256 warps
     int done = 0;
@@ -3194,9 +3214,10 @@ extern "C" void v4_shared_fp8_w13_swiglu(
     if (B >= mma_min_b() && (inter_local % 128 == 0) && (dim % 128 == 0)) {
         ensure_sh_w3_tmp();
         int thr = mma_threads(B);
-        dim3 g_mma(inter_local / (thr / 2), (B + 31) / 32);
-        fp8_b128_mma_kernel<4, false><<<g_mma, thr, 0, stream>>>(X, w1, s1, Y, B, inter_local, dim);
-        fp8_b128_mma_kernel<4, false><<<g_mma, thr, 0, stream>>>(X, w3, s3, g_sh_w3_tmp, B, inter_local, dim);
+        int mt = mma_mt(B);
+        dim3 g_mma(inter_local / (thr / 2), (B + mt * 8 - 1) / (mt * 8));
+        MMA_MT_SWITCH(mt, (fp8_b128_mma_kernel<MT_, false><<<g_mma, thr, 0, stream>>>(X, w1, s1, Y, B, inter_local, dim)));
+        MMA_MT_SWITCH(mt, (fp8_b128_mma_kernel<MT_, false><<<g_mma, thr, 0, stream>>>(X, w3, s3, g_sh_w3_tmp, B, inter_local, dim)));
         int tot = B * inter_local;
         bf16_swiglu_mul_kernel<<<(tot + 255) / 256, 256, 0, stream>>>(Y, g_sh_w3_tmp, tot, swiglu_limit);
         return;
@@ -4174,7 +4195,7 @@ extern "C" void v4_moe_fp4_w2_add(
             (__nv_bfloat16*)d_out_bf16, topk, dim, inter_local);
     } else {
         ensure_moe_dedup_scratch();
-        static int det_on = [](){ const char* e = getenv("DSV4_MOE_DET"); return (e && e[0]=='0') ? 0 : 1; }();
+        static int det_on = [](){ const char* e = getenv("DSV4_MOE_DET"); return (e && e[0]=='1') ? 1 : 0; }();
         int use_part = det_on && ((size_t)B * topk * dim <= 4096ULL * 4096);
         float* part = use_part ? g_moe_w2_fp32 : nullptr;
         if (!use_part) cudaMemsetAsync(g_moe_w2_fp32, 0, (size_t)B * dim * sizeof(float), stream);
