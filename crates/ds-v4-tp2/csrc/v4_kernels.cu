@@ -8,6 +8,35 @@
 #include <cstdlib>
 #include <cstdint>
 #include <float.h>
+#include <utility>
+
+// R7: Programmatic Dependent Launch. Every kernel waits for the previous kernel in its stream
+// before reading its inputs (griddepcontrol.wait), so results are bit-identical. DSV4_PDL=1 launches
+// kernels with the programmatic-serialization attribute so the next kernel can start early;
+// DSV4_PDL=2 also lets each kernel signal early (launch_dependents) after its wait.
+__constant__ int c_pdl_trigger = 0;
+static int g_pdl_mode = -1;
+#define PDL_WAIT() do { asm volatile("griddepcontrol.wait;" ::: "memory"); \
+    if (c_pdl_trigger) asm volatile("griddepcontrol.launch_dependents;" ::: "memory"); } while (0)
+static int pdl_mode() {
+    if (g_pdl_mode < 0) {
+        const char* e = getenv("DSV4_PDL");
+        g_pdl_mode = e ? atoi(e) : 0;
+        int t = g_pdl_mode >= 2 ? 1 : 0;
+        cudaMemcpyToSymbol(c_pdl_trigger, &t, sizeof(int));
+    }
+    return g_pdl_mode;
+}
+template <typename... KArgs, typename... Args>
+static inline void pdl_launch(void (*kern)(KArgs...), dim3 grid, dim3 block, size_t smem, cudaStream_t stream, Args&&... args) {
+    cudaLaunchConfig_t cfg = {};
+    cfg.gridDim = grid; cfg.blockDim = block; cfg.dynamicSmemBytes = smem; cfg.stream = stream;
+    cudaLaunchAttribute attr[1];
+    attr[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+    attr[0].val.programmaticStreamSerializationAllowed = 1;
+    if (g_pdl_mode > 0) { cfg.attrs = attr; cfg.numAttrs = 1; }
+    cudaLaunchKernelEx(&cfg, kern, std::forward<Args>(args)...);
+}
 
 // ============================================================================
 // Low-level SM_121a helpers
@@ -164,14 +193,14 @@ cudaStream_t v4_cuda_stream_create(void) {
     return s;
 }
 
-__global__ void l2_prefetch_kernel(const char* p, size_t bytes) {
+__global__ void l2_prefetch_kernel(const char* p, size_t bytes) { PDL_WAIT();
     size_t i = ((size_t)blockIdx.x * blockDim.x + threadIdx.x) * 128;
     size_t step = (size_t)gridDim.x * blockDim.x * 128;
     for (; i < bytes; i += step) asm volatile("prefetch.global.L2 [%0];" :: "l"(p + i));
 }
 int v4_l2_prefetch(const void* p, size_t bytes, cudaStream_t stream) {
     if (bytes == 0) return 0;
-    l2_prefetch_kernel<<<16, 256, 0, stream>>>((const char*)p, bytes);
+    pdl_launch(l2_prefetch_kernel, 16, 256, 0, stream, (const char*)p, bytes);
     return (int)cudaGetLastError();
 }
 
@@ -189,6 +218,7 @@ int v4_cuda_check_last_error(const char* tag) {
 
 
 int v4_cuda_stream_begin_capture(cudaStream_t stream) {
+    pdl_mode();  // read DSV4_PDL and set the device flag before capture starts
     return (int)cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal);
 }
 
@@ -219,7 +249,7 @@ void v4_cuda_graph_exec_destroy(V4CudaGraphExec exec) {
 
 } // extern "C"
 
-__global__ void f32_to_bf16_copy_kernel(const float* __restrict__ src, __nv_bfloat16* __restrict__ dst, size_t n) {
+__global__ void f32_to_bf16_copy_kernel(const float* __restrict__ src, __nv_bfloat16* __restrict__ dst, size_t n) { PDL_WAIT();
     size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) dst[i] = __float2bfloat16(src[i]);
 }
@@ -229,7 +259,7 @@ extern "C" void v4_f32_to_bf16_inplace(void* ptr, size_t n, cudaStream_t stream)
     cudaMalloc(&tmp, n * sizeof(__nv_bfloat16));
     int threads = 256;
     int blocks = (int)((n + threads - 1) / threads);
-    f32_to_bf16_copy_kernel<<<blocks, threads, 0, stream>>>((const float*)ptr, tmp, n);
+    pdl_launch(f32_to_bf16_copy_kernel, blocks, threads, 0, stream, (const float*)ptr, tmp, n);
     cudaMemcpyAsync(ptr, tmp, n * sizeof(__nv_bfloat16), cudaMemcpyDeviceToDevice, stream);
     cudaStreamSynchronize(stream);
     cudaFree(tmp);
@@ -240,7 +270,7 @@ __global__ void quantize_bf16_to_fp8_rowwise_kernel(
     uint8_t* __restrict__ out,
     float* __restrict__ scales,
     int rows, int cols
-) {
+) { PDL_WAIT();
     int row = blockIdx.x;
     if (row >= rows) return;
     int tid = threadIdx.x;
@@ -275,7 +305,7 @@ __global__ void quantize_bf16_to_fp8_rowwise_kernel(
 extern "C" void v4_quantize_bf16_to_fp8_rowwise(
     const void* d_in_bf16, uint8_t* d_out_fp8, float* d_out_scale,
     int rows, int cols, cudaStream_t stream) {
-    quantize_bf16_to_fp8_rowwise_kernel<<<rows, 256, 0, stream>>>(
+    pdl_launch(quantize_bf16_to_fp8_rowwise_kernel, rows, 256, 0, stream, 
         (const __nv_bfloat16*)d_in_bf16, d_out_fp8, d_out_scale, rows, cols);
 }
 
@@ -284,7 +314,7 @@ __global__ void copy_bufs_batched_kernel(
     const void* const* __restrict__ srcs,
     const size_t* __restrict__ bytes_arr,
     int n_bufs
-) {
+) { PDL_WAIT();
     int bi = blockIdx.x;
     if (bi >= n_bufs) return;
     size_t n_vec = bytes_arr[bi] >> 4; // all compressor buffers are 16-byte aligned multiples of 16B
@@ -299,7 +329,7 @@ extern "C" void v4_copy_bufs_batched(
     void* const* d_dsts, const void* const* d_srcs, const size_t* d_bytes,
     int n_bufs, cudaStream_t stream) {
     if (n_bufs <= 0) return;
-    copy_bufs_batched_kernel<<<n_bufs, 256, 0, stream>>>(d_dsts, d_srcs, d_bytes, n_bufs);
+    pdl_launch(copy_bufs_batched_kernel, n_bufs, 256, 0, stream, d_dsts, d_srcs, d_bytes, n_bufs);
 }
 
 // ============================================================================
@@ -311,7 +341,7 @@ __global__ void precompute_rope_kernel(
     float* __restrict__ sin_out,
     int max_seq, int rope_dim,
     float base_theta, int orig_max_pos, float factor, float beta_fast, float beta_slow
-) {
+) { PDL_WAIT();
     int half = rope_dim >> 1;
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= max_seq * half) return;
@@ -344,7 +374,7 @@ extern "C" void v4_precompute_rope(
     int total = max_seq * (rope_dim >> 1);
     int threads = 256;
     int blocks = (total + threads - 1) / threads;
-    precompute_rope_kernel<<<blocks, threads, 0, stream>>>(
+    pdl_launch(precompute_rope_kernel, blocks, threads, 0, stream, 
         d_cos, d_sin, max_seq, rope_dim, base_theta, orig_max_pos, factor, beta_fast, beta_slow);
 }
 
@@ -357,7 +387,7 @@ __global__ void embed_hc_expand_kernel(
     const int32_t* __restrict__ tok_ids,
     __nv_bfloat16* __restrict__ h_out,
     int B, int dim, int hc_mult
-) {
+) { PDL_WAIT();
     int b = blockIdx.y;
     int d = blockIdx.x * blockDim.x + threadIdx.x;
     if (b >= B || d >= dim) return;
@@ -374,7 +404,7 @@ extern "C" void v4_embed_hc_expand(
     int B, int dim, int hc_mult, cudaStream_t stream) {
     dim3 block(256);
     dim3 grid((dim + 255) / 256, B);
-    embed_hc_expand_kernel<<<grid, block, 0, stream>>>(
+    pdl_launch(embed_hc_expand_kernel, grid, block, 0, stream, 
         (const __nv_bfloat16*)embed_w, d_tok_ids, (__nv_bfloat16*)d_h, B, dim, hc_mult);
 }
 
@@ -397,7 +427,7 @@ __global__ void hc_mix_dot_4split_kernel(
     const __nv_bfloat16* __restrict__ hc_fn, // [24, 16384] BF16 (converted from FP32 once at load!)
     float* __restrict__ split_out,           // [M_TOK, 100]
     int n_flat
-) {
+) { PDL_WAIT();
     int blk = blockIdx.x; // 0..95
     int row = blk >> 2;   // 0..23
     int ks  = blk & 3;    // 0..3
@@ -457,7 +487,7 @@ __global__ void hc_sinkhorn_finish_kernel(
     float* __restrict__ post_out,
     float* __restrict__ comb_out,
     int n_flat, int hc_mult, int sinkhorn_iters, float norm_eps, float hc_eps
-) {
+) { PDL_WAIT();
     int b = blockIdx.x;
     if (threadIdx.x != 0) return;
     const float* sb = split_in + b * 100;
@@ -517,7 +547,7 @@ __global__ void __launch_bounds__(64, 8) hc_mix_mma_prefill_kernel(
     const __nv_bfloat16* __restrict__ hc_fn, // [24, 16384] BF16
     float* __restrict__ split_out,           // [B, 100] F32
     int B, int n_flat
-) {
+) { PDL_WAIT();
     int ks    = blockIdx.x;          // 0..3
     int blk_m = blockIdx.y * (MT * 8);
     int wid   = threadIdx.x >> 5;    // 0 or 1 (rows 0..15 and 16..23)
@@ -622,7 +652,7 @@ extern "C" void v4_hc_pre_sinkhorn(
     const __nv_bfloat16* FN = (const __nv_bfloat16*)hc_fn;
     if (B >= 32 && n_flat == 16384) {
         dim3 g_hc(4, (B + 31) / 32);
-        hc_mix_mma_prefill_kernel<4><<<g_hc, 64, 0, stream>>>(H, FN, g_hc_split_buf, B, n_flat);
+        pdl_launch(hc_mix_mma_prefill_kernel<4>, g_hc, 64, 0, stream, H, FN, g_hc_split_buf, B, n_flat);
     } else {
     int done = 0;
     while (done < B) {
@@ -630,27 +660,27 @@ extern "C" void v4_hc_pre_sinkhorn(
         const __nv_bfloat16* hb = H + (size_t)done * n_flat;
         float* sb = g_hc_split_buf + done * 100;
         if (rem >= 12) {
-            hc_mix_dot_4split_kernel<12><<<96, 256, 0, stream>>>(hb, FN, sb, n_flat);
+            pdl_launch(hc_mix_dot_4split_kernel<12>, 96, 256, 0, stream, hb, FN, sb, n_flat);
             done += 12;
         } else if (rem >= 6) {
-            hc_mix_dot_4split_kernel<6><<<96, 256, 0, stream>>>(hb, FN, sb, n_flat);
+            pdl_launch(hc_mix_dot_4split_kernel<6>, 96, 256, 0, stream, hb, FN, sb, n_flat);
             done += 6;
         } else if (rem >= 5) {
-            hc_mix_dot_4split_kernel<5><<<96, 256, 0, stream>>>(hb, FN, sb, n_flat);
+            pdl_launch(hc_mix_dot_4split_kernel<5>, 96, 256, 0, stream, hb, FN, sb, n_flat);
             done += 5;
         } else if (rem >= 4) {
-            hc_mix_dot_4split_kernel<4><<<96, 256, 0, stream>>>(hb, FN, sb, n_flat);
+            pdl_launch(hc_mix_dot_4split_kernel<4>, 96, 256, 0, stream, hb, FN, sb, n_flat);
             done += 4;
         } else if (rem >= 2) {
-            hc_mix_dot_4split_kernel<2><<<96, 256, 0, stream>>>(hb, FN, sb, n_flat);
+            pdl_launch(hc_mix_dot_4split_kernel<2>, 96, 256, 0, stream, hb, FN, sb, n_flat);
             done += 2;
         } else {
-            hc_mix_dot_4split_kernel<1><<<96, 256, 0, stream>>>(hb, FN, sb, n_flat);
+            pdl_launch(hc_mix_dot_4split_kernel<1>, 96, 256, 0, stream, hb, FN, sb, n_flat);
             done += 1;
         }
     }
     }
-    hc_sinkhorn_finish_kernel<<<B, 32, 0, stream>>>(
+    pdl_launch(hc_sinkhorn_finish_kernel, B, 32, 0, stream, 
         g_hc_split_buf, hc_scale, hc_base, d_pre, d_post, d_comb,
         n_flat, hc_mult, sinkhorn_iters, norm_eps, hc_eps);
 }
@@ -665,7 +695,7 @@ __global__ void hc_reduce_rmsnorm_kernel(
     const __nv_bfloat16* __restrict__ w,    // [dim]
     __nv_bfloat16* __restrict__ out,        // [B, dim]
     int dim, float eps
-) {
+) { PDL_WAIT();
     int b = blockIdx.x;
     int tid = threadIdx.x;
     float p0 = pre[b * 4 + 0];
@@ -704,7 +734,7 @@ extern "C" void v4_hc_reduce_rmsnorm(
     const void* d_h, const float* d_pre, const void* norm_w, void* d_out,
     int B, int dim, int hc_mult, float eps, cudaStream_t stream) {
     (void)hc_mult;
-    hc_reduce_rmsnorm_kernel<<<B, 256, 0, stream>>>(
+    pdl_launch(hc_reduce_rmsnorm_kernel, B, 256, 0, stream, 
         (const __nv_bfloat16*)d_h, d_pre, (const __nv_bfloat16*)norm_w, (__nv_bfloat16*)d_out, dim, eps);
 }
 
@@ -720,7 +750,7 @@ __global__ void hc_post_add_kernel(
     const float* __restrict__ post,            // [B, 4]
     const float* __restrict__ comb,            // [B, 4, 4]
     int B, int dim
-) {
+) { PDL_WAIT();
     int b = blockIdx.y;
     int d = blockIdx.x * blockDim.x + threadIdx.x;
     if (b >= B || d >= dim) return;
@@ -762,7 +792,7 @@ extern "C" void v4_hc_post_add(
     (void)hc_mult;
     dim3 block(256);
     dim3 grid((dim + 255) / 256, B);
-    hc_post_add_kernel<<<grid, block, 0, stream>>>(
+    pdl_launch(hc_post_add_kernel, grid, block, 0, stream, 
         (const __nv_bfloat16*)d_x_local, (const __nv_bfloat16*)d_rx_peer,
         (const __nv_bfloat16*)d_h_in, (__nv_bfloat16*)d_h_out,
         d_post, d_comb, B, dim);
@@ -780,7 +810,7 @@ __global__ void hc_head_rmsnorm_kernel(
     const __nv_bfloat16* __restrict__ w,    // [dim]
     __nv_bfloat16* __restrict__ out,        // [B, dim]
     int dim, float norm_eps, float hc_eps
-) {
+) { PDL_WAIT();
     int b = blockIdx.x;
     int tid = threadIdx.x;
     int n_flat = 4 * dim;
@@ -838,7 +868,7 @@ extern "C" void v4_hc_head_rmsnorm(
     const void* norm_w, void* d_out,
     int B, int dim, int hc_mult, float norm_eps, float hc_eps, cudaStream_t stream) {
     (void)hc_mult;
-    hc_head_rmsnorm_kernel<<<B, 256, 0, stream>>>(
+    pdl_launch(hc_head_rmsnorm_kernel, B, 256, 0, stream, 
         (const __nv_bfloat16*)d_h, hc_fn, hc_scale, hc_base,
         (const __nv_bfloat16*)norm_w, (__nv_bfloat16*)d_out, dim, norm_eps, hc_eps);
 }
@@ -847,7 +877,7 @@ __global__ void hc_mean_store_kernel(
     const __nv_bfloat16* __restrict__ h_in,
     __nv_bfloat16* __restrict__ main_hidden,
     int B, int dim, int slot, int n_slots
-) {
+) { PDL_WAIT();
     int b = blockIdx.y;
     int d = blockIdx.x * blockDim.x + threadIdx.x;
     if (b >= B || d >= dim) return;
@@ -865,7 +895,7 @@ extern "C" void v4_hc_mean_store(
     (void)hc_mult;
     dim3 block(256);
     dim3 grid((dim + 255) / 256, B);
-    hc_mean_store_kernel<<<grid, block, 0, stream>>>(
+    pdl_launch(hc_mean_store_kernel, grid, block, 0, stream, 
         (const __nv_bfloat16*)d_h, (__nv_bfloat16*)d_main_hidden, B, dim, slot, n_slots);
 }
 
@@ -878,7 +908,7 @@ __global__ void rmsnorm_bf16_kernel(
     const __nv_bfloat16* __restrict__ w,
     __nv_bfloat16* __restrict__ out,
     int dim, float eps
-) {
+) { PDL_WAIT();
     int b = blockIdx.x;
     int tid = threadIdx.x;
     const __nv_bfloat16* x = in + (size_t)b * dim;
@@ -898,7 +928,7 @@ __global__ void rmsnorm_bf16_kernel(
 extern "C" void v4_rmsnorm_bf16(
     const void* d_in, const void* norm_w, void* d_out,
     int B, int dim, float eps, cudaStream_t stream) {
-    rmsnorm_bf16_kernel<<<B, 256, 0, stream>>>(
+    pdl_launch(rmsnorm_bf16_kernel, B, 256, 0, stream, 
         (const __nv_bfloat16*)d_in, (const __nv_bfloat16*)norm_w, (__nv_bfloat16*)d_out, dim, eps);
 }
 
@@ -911,7 +941,7 @@ __device__ __forceinline__ __nv_bfloat162 cvt_fp8x2_to_bf16x2(uint16_t pair) {
     return __float22bfloat162_rn(__half22float2(h));
 }
 
-__global__ void bf16_to_fp16_vec_kernel(const __nv_bfloat16* __restrict__ in, __half* __restrict__ out, int n) {
+__global__ void bf16_to_fp16_vec_kernel(const __nv_bfloat16* __restrict__ in, __half* __restrict__ out, int n) { PDL_WAIT();
     int i = (blockIdx.x * blockDim.x + threadIdx.x) * 2;
     if (i + 1 < n) {
         float2 f = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(in + i));
@@ -923,7 +953,7 @@ __global__ void bf16_to_fp16_vec_kernel(const __nv_bfloat16* __restrict__ in, __
 
 static inline void convert_bf16_to_fp16_fast(const void* d_in, __half* d_out, int n, cudaStream_t stream) {
     int pairs = (n + 1) >> 1;
-    bf16_to_fp16_vec_kernel<<<(pairs + 255) / 256, 256, 0, stream>>>((const __nv_bfloat16*)d_in, d_out, n);
+    pdl_launch(bf16_to_fp16_vec_kernel, (pairs + 255) / 256, 256, 0, stream, (const __nv_bfloat16*)d_in, d_out, n);
 }
 
 // 16-lane (half-warp) or 32-lane (full warp) native BF16x2 __hfma2 FP8 [128,128] GEMM!
@@ -935,7 +965,7 @@ __global__ void __launch_bounds__(128, 8) fp8_b128_bf16x2_kernel(
     const uint8_t* __restrict__ S,       // [N/128, K/128] E8M0
     __nv_bfloat16* __restrict__ Y,       // [M_TOK, N]
     int N, int K
-) {
+) { PDL_WAIT();
     int tid_g = blockIdx.x * blockDim.x + threadIdx.x;
     int row = (LANES == 16) ? (tid_g >> 4) : (tid_g >> 5);
     int lane = threadIdx.x & (LANES - 1);
@@ -1129,7 +1159,7 @@ __global__ void __launch_bounds__(256, 2) fp8_b128_mma_kernel(
     const uint8_t* __restrict__ S,
     __nv_bfloat16* __restrict__ Y,
     int B, int N, int K
-) {
+) { PDL_WAIT();
     int blk_row = blockIdx.x * (blockDim.x >> 1);
     int blk_m   = blockIdx.y * (MT * 8);
     int wid     = threadIdx.x >> 5;
@@ -1180,7 +1210,7 @@ __global__ void __launch_bounds__(256, 2) bf16_mma_f32out_kernel(
     const __nv_bfloat16* __restrict__ W, // [N, K] BF16
     float* __restrict__ Y,               // [B, N] F32
     int B, int N, int K
-) {
+) { PDL_WAIT();
     // H17: software pipelined. Weights and X for K-step kb+1 are loaded into registers before the MMAs
     // of step kb, X smem is double buffered, one barrier per step. Same accumulate order as before.
     int blk_row = blockIdx.x * (blockDim.x >> 1);
@@ -1280,7 +1310,7 @@ static void dispatch_fp8_b128(
     if (B >= 16 && (N % 128 == 0) && (K % 128 == 0)) {
         int thr = mma_threads(B);
         dim3 grid(N / (thr / 2), (B + 31) / 32);
-        fp8_b128_mma_kernel<4, ACCUM><<<grid, thr, 0, stream>>>(X, W, S, Y, B, N, K);
+        pdl_launch(fp8_b128_mma_kernel<4, ACCUM>, grid, thr, 0, stream, X, W, S, Y, B, N, K);
         return;
     }
     int threads = 128;
@@ -1291,11 +1321,11 @@ static void dispatch_fp8_b128(
             int rem = B - done;
             const __nv_bfloat16* xb = X + (size_t)done * K;
             __nv_bfloat16* yb = Y + (size_t)done * N;
-            if (rem >= 6) { fp8_b128_bf16x2_kernel<6, 16, ACCUM><<<grid, threads, 0, stream>>>(xb, W, S, yb, N, K); done += 6; }
-            else if (rem >= 5) { fp8_b128_bf16x2_kernel<5, 16, ACCUM><<<grid, threads, 0, stream>>>(xb, W, S, yb, N, K); done += 5; }
-            else if (rem >= 4) { fp8_b128_bf16x2_kernel<4, 16, ACCUM><<<grid, threads, 0, stream>>>(xb, W, S, yb, N, K); done += 4; }
-            else if (rem >= 2) { fp8_b128_bf16x2_kernel<2, 16, ACCUM><<<grid, threads, 0, stream>>>(xb, W, S, yb, N, K); done += 2; }
-            else { fp8_b128_bf16x2_kernel<1, 16, ACCUM><<<grid, threads, 0, stream>>>(xb, W, S, yb, N, K); done += 1; }
+            if (rem >= 6) { pdl_launch(fp8_b128_bf16x2_kernel<6, 16, ACCUM>, grid, threads, 0, stream, xb, W, S, yb, N, K); done += 6; }
+            else if (rem >= 5) { pdl_launch(fp8_b128_bf16x2_kernel<5, 16, ACCUM>, grid, threads, 0, stream, xb, W, S, yb, N, K); done += 5; }
+            else if (rem >= 4) { pdl_launch(fp8_b128_bf16x2_kernel<4, 16, ACCUM>, grid, threads, 0, stream, xb, W, S, yb, N, K); done += 4; }
+            else if (rem >= 2) { pdl_launch(fp8_b128_bf16x2_kernel<2, 16, ACCUM>, grid, threads, 0, stream, xb, W, S, yb, N, K); done += 2; }
+            else { pdl_launch(fp8_b128_bf16x2_kernel<1, 16, ACCUM>, grid, threads, 0, stream, xb, W, S, yb, N, K); done += 1; }
         }
     } else {
         int grid = (N + 3) / 4;
@@ -1303,11 +1333,11 @@ static void dispatch_fp8_b128(
             int rem = B - done;
             const __nv_bfloat16* xb = X + (size_t)done * K;
             __nv_bfloat16* yb = Y + (size_t)done * N;
-            if (rem >= 6) { fp8_b128_bf16x2_kernel<6, 32, ACCUM><<<grid, threads, 0, stream>>>(xb, W, S, yb, N, K); done += 6; }
-            else if (rem >= 5) { fp8_b128_bf16x2_kernel<5, 32, ACCUM><<<grid, threads, 0, stream>>>(xb, W, S, yb, N, K); done += 5; }
-            else if (rem >= 4) { fp8_b128_bf16x2_kernel<4, 32, ACCUM><<<grid, threads, 0, stream>>>(xb, W, S, yb, N, K); done += 4; }
-            else if (rem >= 2) { fp8_b128_bf16x2_kernel<2, 32, ACCUM><<<grid, threads, 0, stream>>>(xb, W, S, yb, N, K); done += 2; }
-            else { fp8_b128_bf16x2_kernel<1, 32, ACCUM><<<grid, threads, 0, stream>>>(xb, W, S, yb, N, K); done += 1; }
+            if (rem >= 6) { pdl_launch(fp8_b128_bf16x2_kernel<6, 32, ACCUM>, grid, threads, 0, stream, xb, W, S, yb, N, K); done += 6; }
+            else if (rem >= 5) { pdl_launch(fp8_b128_bf16x2_kernel<5, 32, ACCUM>, grid, threads, 0, stream, xb, W, S, yb, N, K); done += 5; }
+            else if (rem >= 4) { pdl_launch(fp8_b128_bf16x2_kernel<4, 32, ACCUM>, grid, threads, 0, stream, xb, W, S, yb, N, K); done += 4; }
+            else if (rem >= 2) { pdl_launch(fp8_b128_bf16x2_kernel<2, 32, ACCUM>, grid, threads, 0, stream, xb, W, S, yb, N, K); done += 2; }
+            else { pdl_launch(fp8_b128_bf16x2_kernel<1, 32, ACCUM>, grid, threads, 0, stream, xb, W, S, yb, N, K); done += 1; }
         }
     }
 }
@@ -1333,7 +1363,7 @@ __global__ void __launch_bounds__(128, 8) grouped_wo_a_bf16x2_kernel(
     const uint8_t* __restrict__ S,       // [(G * R)/128, D_in/128]
     __nv_bfloat16* __restrict__ Y,       // [M_TOK, G * R]
     int G, int R, int D_in
-) {
+) { PDL_WAIT();
     int total_row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     int lane = threadIdx.x & 31;
     if (total_row >= G * R) return;
@@ -1403,7 +1433,7 @@ __global__ void __launch_bounds__(256, 2) grouped_wo_a_mma_kernel(
     const uint8_t* __restrict__ S,       // [(G * R)/128, D_in/128]
     __nv_bfloat16* __restrict__ Y,       // [B, G * R]
     int B, int G, int R, int D_in
-) {
+) { PDL_WAIT();
     int N = G * R;
     int blk_row = blockIdx.x * (blockDim.x >> 1);
     int grp     = blk_row / R;
@@ -1445,7 +1475,7 @@ extern "C" void v4_grouped_wo_a_fp8(
     if (B >= 16 && (R % 128 == 0) && (D_in % 128 == 0)) {
         int thr = mma_threads(B);
         dim3 grid((G * R) / (thr / 2), (B + 31) / 32);
-        grouped_wo_a_mma_kernel<4><<<grid, thr, 0, stream>>>(O, d_w, d_s, Y, B, G, R, D_in);
+        pdl_launch(grouped_wo_a_mma_kernel<4>, grid, thr, 0, stream, O, d_w, d_s, Y, B, G, R, D_in);
         return;
     }
     int warps_per_blk = 4;
@@ -1456,11 +1486,11 @@ extern "C" void v4_grouped_wo_a_fp8(
         int rem = B - done;
         const __nv_bfloat16* ob = O + (size_t)done * G * D_in;
         __nv_bfloat16* yb = Y + (size_t)done * G * R;
-        if (rem >= 6) { grouped_wo_a_bf16x2_kernel<6><<<grid, threads, 0, stream>>>(ob, d_w, d_s, yb, G, R, D_in); done += 6; }
-        else if (rem >= 5) { grouped_wo_a_bf16x2_kernel<5><<<grid, threads, 0, stream>>>(ob, d_w, d_s, yb, G, R, D_in); done += 5; }
-        else if (rem >= 4) { grouped_wo_a_bf16x2_kernel<4><<<grid, threads, 0, stream>>>(ob, d_w, d_s, yb, G, R, D_in); done += 4; }
-        else if (rem >= 2) { grouped_wo_a_bf16x2_kernel<2><<<grid, threads, 0, stream>>>(ob, d_w, d_s, yb, G, R, D_in); done += 2; }
-        else { grouped_wo_a_bf16x2_kernel<1><<<grid, threads, 0, stream>>>(ob, d_w, d_s, yb, G, R, D_in); done += 1; }
+        if (rem >= 6) { pdl_launch(grouped_wo_a_bf16x2_kernel<6>, grid, threads, 0, stream, ob, d_w, d_s, yb, G, R, D_in); done += 6; }
+        else if (rem >= 5) { pdl_launch(grouped_wo_a_bf16x2_kernel<5>, grid, threads, 0, stream, ob, d_w, d_s, yb, G, R, D_in); done += 5; }
+        else if (rem >= 4) { pdl_launch(grouped_wo_a_bf16x2_kernel<4>, grid, threads, 0, stream, ob, d_w, d_s, yb, G, R, D_in); done += 4; }
+        else if (rem >= 2) { pdl_launch(grouped_wo_a_bf16x2_kernel<2>, grid, threads, 0, stream, ob, d_w, d_s, yb, G, R, D_in); done += 2; }
+        else { pdl_launch(grouped_wo_a_bf16x2_kernel<1>, grid, threads, 0, stream, ob, d_w, d_s, yb, G, R, D_in); done += 1; }
     }
 }
 
@@ -1474,7 +1504,7 @@ __global__ void q_norm_rope_kernel(
     const float* __restrict__ sin_tab,
     const int32_t* __restrict__ pos_arr,
     int n_heads, int head_dim, int rope_dim, float eps
-) {
+) { PDL_WAIT();
     int b = blockIdx.y;
     int h = blockIdx.x;
     int tid = threadIdx.x; // 256 threads for head_dim=512 (2 elems/thread)
@@ -1510,7 +1540,7 @@ extern "C" void v4_q_norm_rope(
     void* d_q, const float* d_cos, const float* d_sin, const int32_t* d_pos,
     int B, int n_heads, int head_dim, int rope_dim, float eps, cudaStream_t stream) {
     dim3 grid(n_heads, B);
-    q_norm_rope_kernel<<<grid, 256, 0, stream>>>(
+    pdl_launch(q_norm_rope_kernel, grid, 256, 0, stream, 
         (__nv_bfloat16*)d_q, d_cos, d_sin, d_pos, n_heads, head_dim, rope_dim, eps);
 }
 
@@ -1523,7 +1553,7 @@ __global__ void kv_norm_rope_store_kernel(
     __nv_bfloat16* __restrict__ kv_cache,  // [max_seqs, kv_stride_slots, head_dim] or NULL
     const int32_t* __restrict__ seq_ids,
     int head_dim, int rope_dim, int win_size, int kv_stride_slots, float eps
-) {
+) { PDL_WAIT();
     int b = blockIdx.x;
     int tid = threadIdx.x;
     __nv_bfloat16* x = kv + (size_t)b * head_dim;
@@ -1570,7 +1600,7 @@ extern "C" void v4_kv_norm_rope_store(
     void* d_kv_cache, const int32_t* d_seq_ids,
     int B, int head_dim, int rope_dim, int win_size, int kv_stride_slots, float eps,
     cudaStream_t stream) {
-    kv_norm_rope_store_kernel<<<B, 256, 0, stream>>>(
+    pdl_launch(kv_norm_rope_store_kernel, B, 256, 0, stream, 
         (__nv_bfloat16*)d_kv, (const __nv_bfloat16*)kv_norm_w,
         d_cos, d_sin, d_pos, (__nv_bfloat16*)d_kv_cache, d_seq_ids,
         head_dim, rope_dim, win_size, kv_stride_slots, eps);
@@ -1598,7 +1628,7 @@ __global__ void compressor_proj_batched_kernel(
     float* __restrict__ kv_out,                   // [M_TOK, cdim]
     float* __restrict__ sc_out,                   // [M_TOK, cdim]
     int dim, int cdim
-) {
+) { PDL_WAIT();
     int row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     int lane = threadIdx.x & 31;
     if (row >= cdim) return;
@@ -1747,7 +1777,7 @@ template <int M_TOK>
 __global__ void __launch_bounds__(128) compressor_proj_splitk_kernel(
     const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ comp_wkv,
     const __nv_bfloat16* __restrict__ comp_wgate, float* __restrict__ kv_out, float* __restrict__ sc_out,
-    int dim, int cdim) {
+    int dim, int cdim) { PDL_WAIT();
     int row = blockIdx.x;
     int wid = threadIdx.x >> 5, lane = threadIdx.x & 31;
     int kq = dim >> 2;
@@ -1807,7 +1837,7 @@ __global__ void compressor_commit_gpu_kernel(
     const int32_t* __restrict__ d_seq_ids,   // [B]
     int B, int head_dim, int rope_dim, int ratio, int overlap,
     int win_ring, int kv_stride_slots, float eps, int rotate
-) {
+) { PDL_WAIT();
     int tid = threadIdx.x; // 512 threads = head_dim
     int coff = overlap ? 2 : 1;
     int cdim = coff * head_dim;
@@ -1892,7 +1922,7 @@ __global__ void compressor_commit_prefill_parallel_kernel(
     const int32_t* __restrict__ d_seq_ids,
     int n_full, int head_dim, int rope_dim, int ratio, int overlap,
     int win_ring, int kv_stride_slots, float eps, int rotate
-) {
+) { PDL_WAIT();
     int w = blockIdx.x;
     if (w >= n_full) return;
     int tid = threadIdx.x; // 0..511
@@ -1980,7 +2010,7 @@ __global__ void compressor_commit_prefill_epilogue_kernel(
     const int32_t* __restrict__ d_pos,
     const int32_t* __restrict__ d_seq_ids,
     int n_full, int rem_tail, int head_dim, int ratio, int overlap
-) {
+) { PDL_WAIT();
     int tid = threadIdx.x;
     int coff = overlap ? 2 : 1;
     int cdim = coff * head_dim;
@@ -2040,17 +2070,17 @@ extern "C" void v4_compressor_step(
             float* sco = dst_sc + (size_t)done * cdim;
             const __nv_bfloat16* wk = (const __nv_bfloat16*)comp_wkv;
             const __nv_bfloat16* wgt = (const __nv_bfloat16*)comp_wgate;
-            if (rem >= 8)      { compressor_proj_splitk_kernel<8><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 8; }
-            else if (rem >= 6) { compressor_proj_splitk_kernel<6><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 6; }
-            else if (rem >= 4) { compressor_proj_splitk_kernel<4><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 4; }
-            else if (rem >= 2) { compressor_proj_splitk_kernel<2><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 2; }
-            else               { compressor_proj_splitk_kernel<1><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 1; }
+            if (rem >= 8)      { pdl_launch(compressor_proj_splitk_kernel<8>, cdim, 128, 0, stream, xb, wk, wgt, kvo, sco, dim, cdim); done += 8; }
+            else if (rem >= 6) { pdl_launch(compressor_proj_splitk_kernel<6>, cdim, 128, 0, stream, xb, wk, wgt, kvo, sco, dim, cdim); done += 6; }
+            else if (rem >= 4) { pdl_launch(compressor_proj_splitk_kernel<4>, cdim, 128, 0, stream, xb, wk, wgt, kvo, sco, dim, cdim); done += 4; }
+            else if (rem >= 2) { pdl_launch(compressor_proj_splitk_kernel<2>, cdim, 128, 0, stream, xb, wk, wgt, kvo, sco, dim, cdim); done += 2; }
+            else               { pdl_launch(compressor_proj_splitk_kernel<1>, cdim, 128, 0, stream, xb, wk, wgt, kvo, sco, dim, cdim); done += 1; }
         }
     } else if (B >= 16 && (cdim % 128 == 0) && (dim % 128 == 0)) {
         int thr = mma_threads(B);
         dim3 g_mma(cdim / (thr / 2), (B + 31) / 32);
-        bf16_mma_f32out_kernel<4><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wkv, dst_kv, B, cdim, dim);
-        bf16_mma_f32out_kernel<4><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wgate, dst_sc, B, cdim, dim);
+        pdl_launch(bf16_mma_f32out_kernel<4>, g_mma, thr, 0, stream, (const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wkv, dst_kv, B, cdim, dim);
+        pdl_launch(bf16_mma_f32out_kernel<4>, g_mma, thr, 0, stream, (const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wgate, dst_sc, B, cdim, dim);
     } else {
     int done = 0;
     while (done < B) {
@@ -2059,22 +2089,22 @@ extern "C" void v4_compressor_step(
         float* kvo = dst_kv + (size_t)done * cdim;
         float* sco = dst_sc + (size_t)done * cdim;
         if (rem >= 12) {
-            compressor_proj_batched_kernel<12><<<grid, warps_per_blk * 32, 0, stream>>>(xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
+            pdl_launch(compressor_proj_batched_kernel<12>, grid, warps_per_blk * 32, 0, stream, xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
             done += 12;
         } else if (rem >= 6) {
-            compressor_proj_batched_kernel<6><<<grid, warps_per_blk * 32, 0, stream>>>(xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
+            pdl_launch(compressor_proj_batched_kernel<6>, grid, warps_per_blk * 32, 0, stream, xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
             done += 6;
         } else if (rem >= 5) {
-            compressor_proj_batched_kernel<5><<<grid, warps_per_blk * 32, 0, stream>>>(xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
+            pdl_launch(compressor_proj_batched_kernel<5>, grid, warps_per_blk * 32, 0, stream, xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
             done += 5;
         } else if (rem >= 4) {
-            compressor_proj_batched_kernel<4><<<grid, warps_per_blk * 32, 0, stream>>>(xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
+            pdl_launch(compressor_proj_batched_kernel<4>, grid, warps_per_blk * 32, 0, stream, xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
             done += 4;
         } else if (rem >= 2) {
-            compressor_proj_batched_kernel<2><<<grid, warps_per_blk * 32, 0, stream>>>(xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
+            pdl_launch(compressor_proj_batched_kernel<2>, grid, warps_per_blk * 32, 0, stream, xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
             done += 2;
         } else {
-            compressor_proj_batched_kernel<1><<<grid, warps_per_blk * 32, 0, stream>>>(xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
+            pdl_launch(compressor_proj_batched_kernel<1>, grid, warps_per_blk * 32, 0, stream, xb, (const __nv_bfloat16*)comp_wkv, (const __nv_bfloat16*)comp_wgate, kvo, sco, dim, cdim);
             done += 1;
         }
     }
@@ -2083,16 +2113,16 @@ extern "C" void v4_compressor_step(
     if (B >= 64 && d_save_kv == nullptr && B >= ratio) {
         int n_full = B / ratio;
         int rem_tail = B - n_full * ratio;
-        compressor_commit_prefill_parallel_kernel<<<n_full, 512, 0, stream>>>(
+        pdl_launch(compressor_commit_prefill_parallel_kernel, n_full, 512, 0, stream, 
             dst_kv, dst_sc, comp_ape, (const __nv_bfloat16*)comp_norm_w,
             d_cos, d_sin, d_kv_state, d_score_state, (__nv_bfloat16*)d_kv_cache,
             d_pos, d_seq_ids, n_full, head_dim, rope_dim, ratio, overlap,
             win_ring, kv_stride_slots, eps, rotate);
-        compressor_commit_prefill_epilogue_kernel<<<1, 512, 0, stream>>>(
+        pdl_launch(compressor_commit_prefill_epilogue_kernel, 1, 512, 0, stream, 
             dst_kv, dst_sc, comp_ape, d_kv_state, d_score_state,
             d_pos, d_seq_ids, n_full, rem_tail, head_dim, ratio, overlap);
     } else {
-        compressor_commit_gpu_kernel<<<1, 512, 0, stream>>>(
+        pdl_launch(compressor_commit_gpu_kernel, 1, 512, 0, stream, 
             dst_kv, dst_sc, nullptr, comp_ape, (const __nv_bfloat16*)comp_norm_w,
             d_cos, d_sin, d_kv_state, d_score_state, (__nv_bfloat16*)d_kv_cache,
             d_pos, d_seq_ids, B, head_dim, rope_dim, ratio, overlap,
@@ -2109,7 +2139,7 @@ extern "C" void v4_compressor_replay_subset(
     int n_keep, int head_dim, int rope_dim, int ratio, int overlap,
     int win_ring, int kv_stride_slots, float eps, int rotate, cudaStream_t stream) {
     if (n_keep <= 0) return;
-    compressor_commit_gpu_kernel<<<1, 512, 0, stream>>>(
+    pdl_launch(compressor_commit_gpu_kernel, 1, 512, 0, stream, 
         d_saved_kv, d_saved_sc, d_keep_idx, comp_ape, (const __nv_bfloat16*)comp_norm_w,
         d_cos, d_sin, d_kv_state, d_score_state, (__nv_bfloat16*)d_kv_cache,
         d_pos, d_seq_ids, n_keep, head_dim, rope_dim, ratio, overlap,
@@ -2125,7 +2155,7 @@ extern "C" void v4_compressor_replay_subset(
 __global__ void indexer_q_prep_kernel(
     __nv_bfloat16* __restrict__ q,              // [B, n_heads, 128] in/out
     const float* __restrict__ cos_tab, const float* __restrict__ sin_tab,
-    const int32_t* __restrict__ pos_arr, int n_heads, int rope_dim) {
+    const int32_t* __restrict__ pos_arr, int n_heads, int rope_dim) { PDL_WAIT();
     int b = blockIdx.y, h = blockIdx.x, tid = threadIdx.x;
     __shared__ float rv[128];
     __nv_bfloat16* qh = q + ((size_t)b * n_heads + h) * 128;
@@ -2149,7 +2179,7 @@ __global__ void indexer_q_prep_kernel(
 // Head weights: w[b, h] = bf16(x[b] . Wp[h]) * scale. One warp per (token, head); 8 warps per block.
 __global__ void indexer_weights_kernel(
     const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ wp,
-    float* __restrict__ w_out, int B, int n_heads, int dim, float scale) {
+    float* __restrict__ w_out, int B, int n_heads, int dim, float scale) { PDL_WAIT();
     int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     int h = blockIdx.x * 8 + warp;
     int b = blockIdx.y;
@@ -2183,7 +2213,7 @@ __global__ void __launch_bounds__(128) indexer_score_kernel(
     const __nv_bfloat16* __restrict__ idx_cache,// [max_seqs, idx_stride, 128]
     const int32_t* __restrict__ pos_arr, const int32_t* __restrict__ seq_ids,
     float* __restrict__ scores,                 // [rows, score_stride] (row-relative)
-    int row0, int ratio, int topk_k, int idx_stride, int score_stride) {
+    int row0, int ratio, int topk_k, int idx_stride, int score_stride) { PDL_WAIT();
     int r = blockIdx.y;
     int b = row0 + r;
     int n_comp = (pos_arr[b] + 1) / ratio;
@@ -2292,7 +2322,7 @@ __device__ __forceinline__ uint32_t block_excl_scan_512(uint32_t v, uint32_t* to
 // all keys above the threshold in index order, then threshold ties in index order. 512 threads per row.
 __global__ void __launch_bounds__(512) indexer_topk_kernel(
     const float* __restrict__ scores, const int32_t* __restrict__ pos_arr,
-    int32_t* __restrict__ out, int row0, int ratio, int topk_k, int score_stride) {
+    int32_t* __restrict__ out, int row0, int ratio, int topk_k, int score_stride) { PDL_WAIT();
     int r = blockIdx.x;
     int b = row0 + r;
     int n = (pos_arr[b] + 1) / ratio;
@@ -2364,18 +2394,18 @@ extern "C" void v4_indexer_select(
     int B, int dim, int q_lora, int n_heads, int head_dim, int rope_dim, int ratio, int topk_k,
     int idx_stride, int score_stride, int score_rows, cudaStream_t stream) {
     v4_fp8_b128_gemm(d_qr, wq_b_w, wq_b_s, d_q_buf, B, n_heads * head_dim, q_lora, 0, stream);
-    indexer_q_prep_kernel<<<dim3(n_heads, B), 128, 0, stream>>>(
+    pdl_launch(indexer_q_prep_kernel, dim3(n_heads, B), 128, 0, stream, 
         (__nv_bfloat16*)d_q_buf, d_cos, d_sin, d_pos, n_heads, rope_dim);
     float wscale = rsqrtf((float)head_dim) * rsqrtf((float)n_heads);
-    indexer_weights_kernel<<<dim3((n_heads + 7) / 8, B), 256, 0, stream>>>(
+    pdl_launch(indexer_weights_kernel, dim3((n_heads + 7) / 8, B), 256, 0, stream, 
         (const __nv_bfloat16*)d_x_norm, (const __nv_bfloat16*)weights_proj, d_w_buf, B, n_heads, dim, wscale);
     int n_tiles = (score_stride + IDX_TILE - 1) / IDX_TILE;
     for (int r0 = 0; r0 < B; r0 += score_rows) {
         int rows = (B - r0 < score_rows) ? (B - r0) : score_rows;
-        indexer_score_kernel<<<dim3(n_tiles, rows), 128, 0, stream>>>(
+        pdl_launch(indexer_score_kernel, dim3(n_tiles, rows), 128, 0, stream, 
             (const __nv_bfloat16*)d_q_buf, d_w_buf, (const __nv_bfloat16*)d_idx_cache,
             d_pos, d_seq_ids, d_scores, r0, ratio, topk_k, idx_stride, score_stride);
-        indexer_topk_kernel<<<rows, 512, 0, stream>>>(d_scores, d_pos, d_topk, r0, ratio, topk_k, score_stride);
+        pdl_launch(indexer_topk_kernel, rows, 512, 0, stream, d_scores, d_pos, d_topk, r0, ratio, topk_k, score_stride);
     }
 }
 
@@ -2396,7 +2426,7 @@ __global__ void mqa_attn_irope_kernel(
     int n_heads, int head_dim, int rope_dim, int win_size, int win_ring, int ratio, int kv_stride_slots,
     const int32_t* __restrict__ comp_topk,      // [B, topk_k] indexer-selected compressed slots, or NULL
     int topk_k
-) {
+) { PDL_WAIT();
     // One block (256 threads) per (token b, head h). Each thread holds 2 output dims (head_dim=512).
     int b = blockIdx.y;
     int h = blockIdx.x;
@@ -2501,7 +2531,7 @@ __global__ void __launch_bounds__(256, 2) mqa_attn_irope_flash_kernel(
     int n_heads, int head_dim, int rope_dim, int win_size, int win_ring, int ratio, int kv_stride_slots,
     const int32_t* __restrict__ comp_topk,      // [B, topk_k] or NULL
     int topk_k
-) {
+) { PDL_WAIT();
     int b = blockIdx.y;
     int h_base = blockIdx.x * 16;
     int tid = threadIdx.x;
@@ -2697,14 +2727,14 @@ extern "C" void v4_mqa_attn_irope(
     cudaStream_t stream) {
     if (B >= 4 && head_dim == 512 && (n_heads % 16 == 0)) {
         dim3 grid(n_heads / 16, B);
-        mqa_attn_irope_flash_kernel<<<grid, 256, 0, stream>>>(
+        pdl_launch(mqa_attn_irope_flash_kernel, grid, 256, 0, stream, 
             (const __nv_bfloat16*)d_q, (const __nv_bfloat16*)d_kv_cache, d_attn_sink,
             d_cos, d_sin, d_pos, d_seq_ids, d_seq_lens, (__nv_bfloat16*)d_o,
             n_heads, head_dim, rope_dim, win_size, win_ring, ratio, kv_stride_slots, d_comp_topk, topk_k);
         return;
     }
     dim3 grid(n_heads, B);
-    mqa_attn_irope_kernel<<<grid, 256, 0, stream>>>(
+    pdl_launch(mqa_attn_irope_kernel, grid, 256, 0, stream, 
         (const __nv_bfloat16*)d_q, (const __nv_bfloat16*)d_kv_cache, d_attn_sink,
         d_cos, d_sin, d_pos, d_seq_ids, d_seq_lens, (__nv_bfloat16*)d_o,
         n_heads, head_dim, rope_dim, win_size, win_ring, ratio, kv_stride_slots, d_comp_topk, topk_k);
@@ -2723,7 +2753,7 @@ __global__ void dspark_attn_irope_kernel(
     const int32_t* __restrict__ seq_ids,         // [B_seq]
     __nv_bfloat16* __restrict__ O,               // [B_seq * blk, n_heads, head_dim]
     int blk, int n_heads, int head_dim, int rope_dim, int win_size, int kv_stride_slots
-) {
+) { PDL_WAIT();
     int tok_idx = blockIdx.y; // 0 .. B_seq*blk - 1
     int s_idx = tok_idx / blk;
     int h = blockIdx.x;
@@ -2806,7 +2836,7 @@ extern "C" void v4_dspark_attn_irope(
     int B_seq, int blk, int n_heads, int head_dim, int rope_dim, int win_size, int kv_stride_slots,
     cudaStream_t stream) {
     dim3 grid(n_heads, B_seq * blk);
-    dspark_attn_irope_kernel<<<grid, 256, 0, stream>>>(
+    pdl_launch(dspark_attn_irope_kernel, grid, 256, 0, stream, 
         (const __nv_bfloat16*)d_q, (const __nv_bfloat16*)d_kv_cache, (const __nv_bfloat16*)d_draft_kv,
         d_attn_sink, d_cos, d_sin, d_draft_pos, d_main_pos, d_seq_ids, (__nv_bfloat16*)d_o,
         blk, n_heads, head_dim, rope_dim, win_size, kv_stride_slots);
@@ -2829,7 +2859,7 @@ __global__ void __launch_bounds__(128, 6) moe_gate_scores_bf16x2_kernel(
     const __nv_bfloat16* __restrict__ gate_w,
     float* __restrict__ scores_out,
     int dim, int n_experts
-) {
+) { PDL_WAIT();
     int e = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     if (e >= n_experts) return;
     int lane = threadIdx.x & 31;
@@ -2873,7 +2903,7 @@ __global__ void moe_gate_hash_only_kernel(
     int32_t* __restrict__ top_ids,
     float* __restrict__ top_weights,
     int dim, int topk, float route_scale
-) {
+) { PDL_WAIT();
     int b = blockIdx.x;
     int wid = threadIdx.x >> 5;
     int lane = threadIdx.x & 31;
@@ -2926,7 +2956,7 @@ __global__ void moe_gate_topk_parallel_kernel(
     int32_t* __restrict__ top_ids,
     float* __restrict__ top_weights,
     int n_experts, int topk, float route_scale, int is_hash
-) {
+) { PDL_WAIT();
     int b = blockIdx.x;
     int tid = threadIdx.x; // 256 threads = 256 experts!
     const float* os = orig_scores + b * n_experts;
@@ -3008,7 +3038,7 @@ extern "C" void v4_moe_gate(
     const __nv_bfloat16* X = (const __nv_bfloat16*)d_x;
     const __nv_bfloat16* W = (const __nv_bfloat16*)gate_w;
     if (is_hash) {
-        moe_gate_hash_only_kernel<<<B, topk * 32, 0, stream>>>(
+        pdl_launch(moe_gate_hash_only_kernel, B, topk * 32, 0, stream, 
             X, W, tid2eid, d_tok_ids, d_top_ids, d_top_weights, dim, topk, route_scale);
         return;
     }
@@ -3016,7 +3046,7 @@ extern "C" void v4_moe_gate(
     if (B >= 16 && (n_experts % 128 == 0) && (dim % 128 == 0)) {
         int thr = mma_threads(B);
         dim3 g_mma(n_experts / (thr / 2), (B + 31) / 32);
-        bf16_mma_f32out_kernel<4, true><<<g_mma, thr, 0, stream>>>(X, W, g_gate_scores, B, n_experts, dim);
+        pdl_launch(bf16_mma_f32out_kernel<4, true>, g_mma, thr, 0, stream, X, W, g_gate_scores, B, n_experts, dim);
     } else {
     int grid = (n_experts + 3) / 4; // 64 blocks x 4 warps = 256 warps
     int done = 0;
@@ -3025,27 +3055,27 @@ extern "C" void v4_moe_gate(
         const __nv_bfloat16* xb = X + (size_t)done * dim;
         float* sb = g_gate_scores + done * n_experts;
         if (rem >= 12) {
-            moe_gate_scores_bf16x2_kernel<12><<<grid, 128, 0, stream>>>(xb, W, sb, dim, n_experts);
+            pdl_launch(moe_gate_scores_bf16x2_kernel<12>, grid, 128, 0, stream, xb, W, sb, dim, n_experts);
             done += 12;
         } else if (rem >= 6) {
-            moe_gate_scores_bf16x2_kernel<6><<<grid, 128, 0, stream>>>(xb, W, sb, dim, n_experts);
+            pdl_launch(moe_gate_scores_bf16x2_kernel<6>, grid, 128, 0, stream, xb, W, sb, dim, n_experts);
             done += 6;
         } else if (rem >= 5) {
-            moe_gate_scores_bf16x2_kernel<5><<<grid, 128, 0, stream>>>(xb, W, sb, dim, n_experts);
+            pdl_launch(moe_gate_scores_bf16x2_kernel<5>, grid, 128, 0, stream, xb, W, sb, dim, n_experts);
             done += 5;
         } else if (rem >= 4) {
-            moe_gate_scores_bf16x2_kernel<4><<<grid, 128, 0, stream>>>(xb, W, sb, dim, n_experts);
+            pdl_launch(moe_gate_scores_bf16x2_kernel<4>, grid, 128, 0, stream, xb, W, sb, dim, n_experts);
             done += 4;
         } else if (rem >= 2) {
-            moe_gate_scores_bf16x2_kernel<2><<<grid, 128, 0, stream>>>(xb, W, sb, dim, n_experts);
+            pdl_launch(moe_gate_scores_bf16x2_kernel<2>, grid, 128, 0, stream, xb, W, sb, dim, n_experts);
             done += 2;
         } else {
-            moe_gate_scores_bf16x2_kernel<1><<<grid, 128, 0, stream>>>(xb, W, sb, dim, n_experts);
+            pdl_launch(moe_gate_scores_bf16x2_kernel<1>, grid, 128, 0, stream, xb, W, sb, dim, n_experts);
             done += 1;
         }
     }
     }
-    moe_gate_topk_parallel_kernel<<<B, 256, 0, stream>>>(
+    pdl_launch(moe_gate_topk_parallel_kernel, B, 256, 0, stream, 
         g_gate_scores, gate_bias, tid2eid, d_tok_ids, d_top_ids, d_top_weights,
         n_experts, topk, route_scale, 0);
 }
@@ -3065,7 +3095,7 @@ __global__ void __launch_bounds__(128, 6) shared_fp8_w13_bf16x2_kernel(
     const uint8_t* __restrict__ W3, const uint8_t* __restrict__ S3,
     __nv_bfloat16* __restrict__ Y,
     int N, int K, float swiglu_limit
-) {
+) { PDL_WAIT();
     int row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     int lane = threadIdx.x & 31;
     if (row >= N) return;
@@ -3164,7 +3194,7 @@ __global__ void bf16_swiglu_mul_kernel(
     __nv_bfloat16* __restrict__ w1_io,
     const __nv_bfloat16* __restrict__ w3_in,
     int n, float swiglu_limit
-) {
+) { PDL_WAIT();
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) {
         float g = __bfloat162float(w1_io[i]);
@@ -3186,10 +3216,10 @@ extern "C" void v4_shared_fp8_w13_swiglu(
         ensure_sh_w3_tmp();
         int thr = mma_threads(B);
         dim3 g_mma(inter_local / (thr / 2), (B + 31) / 32);
-        fp8_b128_mma_kernel<4, false><<<g_mma, thr, 0, stream>>>(X, w1, s1, Y, B, inter_local, dim);
-        fp8_b128_mma_kernel<4, false><<<g_mma, thr, 0, stream>>>(X, w3, s3, g_sh_w3_tmp, B, inter_local, dim);
+        pdl_launch(fp8_b128_mma_kernel<4, false>, g_mma, thr, 0, stream, X, w1, s1, Y, B, inter_local, dim);
+        pdl_launch(fp8_b128_mma_kernel<4, false>, g_mma, thr, 0, stream, X, w3, s3, g_sh_w3_tmp, B, inter_local, dim);
         int tot = B * inter_local;
-        bf16_swiglu_mul_kernel<<<(tot + 255) / 256, 256, 0, stream>>>(Y, g_sh_w3_tmp, tot, swiglu_limit);
+        pdl_launch(bf16_swiglu_mul_kernel, (tot + 255) / 256, 256, 0, stream, Y, g_sh_w3_tmp, tot, swiglu_limit);
         return;
     }
     int warps_per_blk = 4;
@@ -3199,11 +3229,11 @@ extern "C" void v4_shared_fp8_w13_swiglu(
         int rem = B - done;
         const __nv_bfloat16* xb = X + (size_t)done * dim;
         __nv_bfloat16* yb = Y + (size_t)done * inter_local;
-        if (rem >= 6) { shared_fp8_w13_bf16x2_kernel<6><<<grid, 128, 0, stream>>>(xb, w1, s1, w3, s3, yb, inter_local, dim, swiglu_limit); done += 6; }
-        else if (rem >= 5) { shared_fp8_w13_bf16x2_kernel<5><<<grid, 128, 0, stream>>>(xb, w1, s1, w3, s3, yb, inter_local, dim, swiglu_limit); done += 5; }
-        else if (rem >= 4) { shared_fp8_w13_bf16x2_kernel<4><<<grid, 128, 0, stream>>>(xb, w1, s1, w3, s3, yb, inter_local, dim, swiglu_limit); done += 4; }
-        else if (rem >= 2) { shared_fp8_w13_bf16x2_kernel<2><<<grid, 128, 0, stream>>>(xb, w1, s1, w3, s3, yb, inter_local, dim, swiglu_limit); done += 2; }
-        else { shared_fp8_w13_bf16x2_kernel<1><<<grid, 128, 0, stream>>>(xb, w1, s1, w3, s3, yb, inter_local, dim, swiglu_limit); done += 1; }
+        if (rem >= 6) { pdl_launch(shared_fp8_w13_bf16x2_kernel<6>, grid, 128, 0, stream, xb, w1, s1, w3, s3, yb, inter_local, dim, swiglu_limit); done += 6; }
+        else if (rem >= 5) { pdl_launch(shared_fp8_w13_bf16x2_kernel<5>, grid, 128, 0, stream, xb, w1, s1, w3, s3, yb, inter_local, dim, swiglu_limit); done += 5; }
+        else if (rem >= 4) { pdl_launch(shared_fp8_w13_bf16x2_kernel<4>, grid, 128, 0, stream, xb, w1, s1, w3, s3, yb, inter_local, dim, swiglu_limit); done += 4; }
+        else if (rem >= 2) { pdl_launch(shared_fp8_w13_bf16x2_kernel<2>, grid, 128, 0, stream, xb, w1, s1, w3, s3, yb, inter_local, dim, swiglu_limit); done += 2; }
+        else { pdl_launch(shared_fp8_w13_bf16x2_kernel<1>, grid, 128, 0, stream, xb, w1, s1, w3, s3, yb, inter_local, dim, swiglu_limit); done += 1; }
     }
 }
 
@@ -3255,7 +3285,7 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w1_or_w3_mma_kernel(
     __half* __restrict__ w1_buf,
     __half* __restrict__ inter_out,
     int topk, int inter_local, int dim, float swiglu_limit
-) {
+) { PDL_WAIT();
     int u = blockIdx.y;
     if (u >= *num_unique_ptr) return;
     int blk_row = blockIdx.x * 64;
@@ -3408,7 +3438,7 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
     const int32_t* __restrict__ num_unique_ptr,
     float* __restrict__ out_fp32,
     int topk, int dim, int inter_local
-) {
+) { PDL_WAIT();
     int u = blockIdx.y;
     if (u >= *num_unique_ptr) return;
     int blk_row = blockIdx.x * 64;
@@ -3544,7 +3574,7 @@ __global__ void moe_build_dedup_groups_kernel(
     int32_t* __restrict__ sorted_slots,  // [B * topk]
     int32_t* __restrict__ num_unique_out,
     int total_slots
-) {
+) { PDL_WAIT();
     __shared__ int counts[256];
     __shared__ int offsets[256];
     int tid = threadIdx.x; // 256 threads
@@ -3594,7 +3624,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_m1_kernel(
     const float* __restrict__ top_weights, // [topk]
     __half* __restrict__ inter_out,        // [topk, inter_local] FP16
     int inter_local, int dim, float swiglu_limit
-) {
+) { PDL_WAIT();
     int slot_idx = blockIdx.y;
     int row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     int lane = threadIdx.x & 31;
@@ -3672,7 +3702,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
     const int32_t* __restrict__ num_unique_ptr,
     __half* __restrict__ inter_out,        // [B * topk, inter_local] FP16
     int topk, int inter_local, int dim, float swiglu_limit
-) {
+) { PDL_WAIT();
     int u = blockIdx.y;
     if (u >= *num_unique_ptr) return;
     int row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
@@ -3884,29 +3914,29 @@ extern "C" void v4_moe_fp4_w13_swiglu(
     int warps_per_blk = 4;
     if (B == 1) {
         dim3 grid((inter_local + warps_per_blk - 1) / warps_per_blk, topk);
-        moe_fp4_w13_swiglu_m1_kernel<<<grid, warps_per_blk * 32, 0, stream>>>(
+        pdl_launch(moe_fp4_w13_swiglu_m1_kernel, grid, warps_per_blk * 32, 0, stream, 
             (const __half*)d_x_fp16, w1_base, s1_base, w3_base, s3_base,
             d_top_ids, d_top_weights, (__half*)d_inter_fp16,
             inter_local, dim, swiglu_limit);
     } else {
         ensure_moe_dedup_scratch();
         int total_slots = B * topk;
-        moe_build_dedup_groups_kernel<<<1, 256, 0, stream>>>(
+        pdl_launch(moe_build_dedup_groups_kernel, 1, 256, 0, stream, 
             d_top_ids, g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique, total_slots);
         int max_u = (total_slots < 256) ? total_slots : 256;
         if (B >= 32 && (inter_local % 64 == 0) && (dim % 128 == 0)) {
             dim3 grid(inter_local / 64, max_u);
-            moe_fp4_w1_or_w3_mma_kernel<4, false><<<grid, 128, 0, stream>>>(
+            pdl_launch(moe_fp4_w1_or_w3_mma_kernel<4, false>, grid, 128, 0, stream, 
                 (const __half*)d_x_fp16, w1_base, s1_base, d_top_weights,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
                 g_moe_w1_tmp, (__half*)d_inter_fp16, topk, inter_local, dim, swiglu_limit);
-            moe_fp4_w1_or_w3_mma_kernel<4, true><<<grid, 128, 0, stream>>>(
+            pdl_launch(moe_fp4_w1_or_w3_mma_kernel<4, true>, grid, 128, 0, stream, 
                 (const __half*)d_x_fp16, w3_base, s3_base, d_top_weights,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
                 g_moe_w1_tmp, (__half*)d_inter_fp16, topk, inter_local, dim, swiglu_limit);
         } else {
             dim3 grid((inter_local + warps_per_blk - 1) / warps_per_blk, max_u);
-            moe_fp4_w13_swiglu_dedup_kernel<<<grid, warps_per_blk * 32, 0, stream>>>(
+            pdl_launch(moe_fp4_w13_swiglu_dedup_kernel, grid, warps_per_blk * 32, 0, stream, 
                 (const __half*)d_x_fp16, w1_base, s1_base, w3_base, s3_base, d_top_weights,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
                 (__half*)d_inter_fp16, topk, inter_local, dim, swiglu_limit);
@@ -3922,7 +3952,7 @@ __global__ void __launch_bounds__(256, 4) moe_fp4_w2_m1_add_kernel(
     const int32_t* __restrict__ top_ids,   // [topk]
     __nv_bfloat16* __restrict__ out_bf16,  // [dim] BF16
     int topk, int dim, int inter_local
-) {
+) { PDL_WAIT();
     int row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     int lane = threadIdx.x & 31;
     if (row >= dim) return;
@@ -3976,7 +4006,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
     const int32_t* __restrict__ num_unique_ptr,
     float* __restrict__ out_fp32,          // [B, dim] FP32 (atomicAdd)
     int topk, int dim, int inter_local
-) {
+) { PDL_WAIT();
     int u = blockIdx.y;
     if (u >= *num_unique_ptr) return;
     int warp_g = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
@@ -4084,7 +4114,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
     }
 }
 
-__global__ void fp32_add_to_bf16_kernel(const float* __restrict__ src, __nv_bfloat16* __restrict__ dst, int n) {
+__global__ void fp32_add_to_bf16_kernel(const float* __restrict__ src, __nv_bfloat16* __restrict__ dst, int n) { PDL_WAIT();
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) dst[i] = __float2bfloat16(__bfloat162float(dst[i]) + src[i]);
 }
@@ -4098,7 +4128,7 @@ extern "C" void v4_moe_fp4_w2_add(
     if (B == 1) {
         int warps_per_blk = 8;
         int grid = (dim + warps_per_blk - 1) / warps_per_blk;
-        moe_fp4_w2_m1_add_kernel<<<grid, warps_per_blk * 32, 0, stream>>>(
+        pdl_launch(moe_fp4_w2_m1_add_kernel, grid, warps_per_blk * 32, 0, stream, 
             (const __half*)d_inter_fp16, w2_base, s2_base, d_top_ids,
             (__nv_bfloat16*)d_out_bf16, topk, dim, inter_local);
     } else {
@@ -4108,20 +4138,20 @@ extern "C" void v4_moe_fp4_w2_add(
         int max_u = (total_slots < 256) ? total_slots : 256;
         if (B >= 32 && (dim % 64 == 0) && (inter_local % 128 == 0)) {
             dim3 grid(dim / 64, max_u);
-            moe_fp4_w2_mma_kernel<4><<<grid, 128, 0, stream>>>(
+            pdl_launch(moe_fp4_w2_mma_kernel<4>, grid, 128, 0, stream, 
                 (const __half*)d_inter_fp16, w2_base, s2_base,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
                 g_moe_w2_fp32, topk, dim, inter_local);
         } else {
             // 4 warps/block x 2 rows/warp = 8 rows/block!
             dim3 grid((dim + 7) / 8, max_u);
-            moe_fp4_w2_dedup_kernel<<<grid, 128, 0, stream>>>(
+            pdl_launch(moe_fp4_w2_dedup_kernel, grid, 128, 0, stream, 
                 (const __half*)d_inter_fp16, w2_base, s2_base,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
                 g_moe_w2_fp32, topk, dim, inter_local);
         }
         int tot = B * dim;
-        fp32_add_to_bf16_kernel<<<(tot + 255) / 256, 256, 0, stream>>>(g_moe_w2_fp32, (__nv_bfloat16*)d_out_bf16, tot);
+        pdl_launch(fp32_add_to_bf16_kernel, (tot + 255) / 256, 256, 0, stream, g_moe_w2_fp32, (__nv_bfloat16*)d_out_bf16, tot);
     }
 }
 
@@ -4137,7 +4167,7 @@ __global__ void bf16_lm_head_static_kernel(
     float* __restrict__ blk_max_val,          // [M_TOK, gridDim.x]
     int32_t* __restrict__ blk_max_idx,        // [M_TOK, gridDim.x]
     int local_vocab, int dim
-) {
+) { PDL_WAIT();
     int warps_per_blk = blockDim.x >> 5;
     int wid = threadIdx.x >> 5;
     int lane = threadIdx.x & 31;
@@ -4207,7 +4237,7 @@ __global__ void reduce_argmax_blocks_kernel(
     float* __restrict__ out_val,
     int32_t* __restrict__ out_idx,
     int n_blocks
-) {
+) { PDL_WAIT();
     int m = blockIdx.x;
     int tid = threadIdx.x;
     const float* bv = blk_val + (size_t)m * n_blocks;
@@ -4272,34 +4302,34 @@ extern "C" void v4_bf16_lm_head(
         const __nv_bfloat16* xb = X + (size_t)done * dim;
         float* lb = d_logits ? (d_logits + (size_t)done * local_vocab) : nullptr;
         if (chunk == 24) {
-            bf16_lm_head_static_kernel<24><<<grid, threads, 0, stream>>>(
+            pdl_launch(bf16_lm_head_static_kernel<24>, grid, threads, 0, stream, 
                 xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else if (chunk == 20) {
-            bf16_lm_head_static_kernel<20><<<grid, threads, 0, stream>>>(
+            pdl_launch(bf16_lm_head_static_kernel<20>, grid, threads, 0, stream, 
                 xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else if (chunk == 16) {
-            bf16_lm_head_static_kernel<16><<<grid, threads, 0, stream>>>(
+            pdl_launch(bf16_lm_head_static_kernel<16>, grid, threads, 0, stream, 
                 xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else if (chunk == 12) {
-            bf16_lm_head_static_kernel<12><<<grid, threads, 0, stream>>>(
+            pdl_launch(bf16_lm_head_static_kernel<12>, grid, threads, 0, stream, 
                 xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else if (chunk == 6) {
-            bf16_lm_head_static_kernel<6><<<grid, threads, 0, stream>>>(
+            pdl_launch(bf16_lm_head_static_kernel<6>, grid, threads, 0, stream, 
                 xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else if (chunk == 5) {
-            bf16_lm_head_static_kernel<5><<<grid, threads, 0, stream>>>(
+            pdl_launch(bf16_lm_head_static_kernel<5>, grid, threads, 0, stream, 
                 xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else if (chunk == 4) {
-            bf16_lm_head_static_kernel<4><<<grid, threads, 0, stream>>>(
+            pdl_launch(bf16_lm_head_static_kernel<4>, grid, threads, 0, stream, 
                 xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else if (chunk == 2) {
-            bf16_lm_head_static_kernel<2><<<grid, threads, 0, stream>>>(
+            pdl_launch(bf16_lm_head_static_kernel<2>, grid, threads, 0, stream, 
                 xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else {
-            bf16_lm_head_static_kernel<1><<<grid, threads, 0, stream>>>(
+            pdl_launch(bf16_lm_head_static_kernel<1>, grid, threads, 0, stream, 
                 xb, W, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         }
-        reduce_argmax_blocks_kernel<<<chunk, 256, 0, stream>>>(
+        pdl_launch(reduce_argmax_blocks_kernel, chunk, 256, 0, stream, 
             g_lm_blk_val, g_lm_blk_idx, d_max_val + done, d_max_idx + done, grid);
         done += chunk;
     }
@@ -4314,7 +4344,7 @@ __global__ void dspark_markov_add_kernel(
     float* __restrict__ blk_val,
     int32_t* __restrict__ blk_idx,
     int local_vocab, int rank
-) {
+) { PDL_WAIT();
     __shared__ __nv_bfloat162 emb2[128]; // 256 bf16 = 128 bf16x2
     int tid = threadIdx.x;
     const __nv_bfloat162* e_row2 = reinterpret_cast<const __nv_bfloat162*>(w1 + (size_t)tok_id * rank);
@@ -4382,10 +4412,10 @@ extern "C" void v4_dspark_markov_add_argmax(
     int local_vocab, int rank, cudaStream_t stream) {
     int grid = (local_vocab + 31) / 32;
     ensure_lm_scratch((size_t)grid);
-    dspark_markov_add_kernel<<<grid, 256, 0, stream>>>(
+    pdl_launch(dspark_markov_add_kernel, grid, 256, 0, stream, 
         (const __nv_bfloat16*)d_markov_w1, (const __nv_bfloat16*)d_markov_w2,
         tok_id, d_logits, g_lm_blk_val, g_lm_blk_idx, local_vocab, rank);
-    reduce_argmax_blocks_kernel<<<1, 256, 0, stream>>>(
+    pdl_launch(reduce_argmax_blocks_kernel, 1, 256, 0, stream, 
         g_lm_blk_val, g_lm_blk_idx, d_max_val, d_max_idx, grid);
 }
 
@@ -4399,7 +4429,7 @@ __global__ void __launch_bounds__(256, 4) fp8_lm_head_static_kernel(
     float* __restrict__ blk_max_val,
     int32_t* __restrict__ blk_max_idx,
     int local_vocab, int dim
-) {
+) { PDL_WAIT();
     int warps_per_blk = blockDim.x >> 5;
     int wid = threadIdx.x >> 5;
     int lane = threadIdx.x & 31;
@@ -4498,19 +4528,19 @@ extern "C" void v4_fp8_lm_head(
         const __nv_bfloat16* xb = X + (size_t)done * dim;
         float* lb = d_logits ? (d_logits + (size_t)done * local_vocab) : nullptr;
         if (chunk == 5) {
-            fp8_lm_head_static_kernel<5><<<grid, threads, 0, stream>>>(
+            pdl_launch(fp8_lm_head_static_kernel<5>, grid, threads, 0, stream, 
                 xb, d_head_w, d_head_s, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else if (chunk == 4) {
-            fp8_lm_head_static_kernel<4><<<grid, threads, 0, stream>>>(
+            pdl_launch(fp8_lm_head_static_kernel<4>, grid, threads, 0, stream, 
                 xb, d_head_w, d_head_s, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else if (chunk == 2) {
-            fp8_lm_head_static_kernel<2><<<grid, threads, 0, stream>>>(
+            pdl_launch(fp8_lm_head_static_kernel<2>, grid, threads, 0, stream, 
                 xb, d_head_w, d_head_s, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         } else {
-            fp8_lm_head_static_kernel<1><<<grid, threads, 0, stream>>>(
+            pdl_launch(fp8_lm_head_static_kernel<1>, grid, threads, 0, stream, 
                 xb, d_head_w, d_head_s, lb, g_lm_blk_val, g_lm_blk_idx, local_vocab, dim);
         }
-        reduce_argmax_blocks_kernel<<<chunk, 256, 0, stream>>>(
+        pdl_launch(reduce_argmax_blocks_kernel, chunk, 256, 0, stream, 
             g_lm_blk_val, g_lm_blk_idx, d_max_val + done, d_max_idx + done, grid);
         done += chunk;
     }
@@ -4527,7 +4557,7 @@ __global__ void dspark_markov_add_batch_kernel(
     float* __restrict__ blk_val,
     int32_t* __restrict__ blk_idx,
     int local_vocab, int rank
-) {
+) { PDL_WAIT();
     __shared__ __nv_bfloat162 emb2[B_SEQ][128];
     int tid = threadIdx.x;
     int32_t tids[4] = {t0, t1, t2, t3};
@@ -4629,12 +4659,12 @@ extern "C" void v4_dspark_markov_add_argmax_batch(
     int32_t t2 = (B_seq > 2) ? h_tok_ids[2] : 0;
     int32_t t3 = (B_seq > 3) ? h_tok_ids[3] : 0;
     if (B_seq == 2) {
-        dspark_markov_add_batch_kernel<2><<<grid, 256, 0, stream>>>(
+        pdl_launch(dspark_markov_add_batch_kernel<2>, grid, 256, 0, stream, 
             (const __nv_bfloat16*)d_markov_w1, (const __nv_bfloat16*)d_markov_w2,
             t0, t1, t2, t3, d_logits_base, blk, step_in_blk,
             g_lm_blk_val, g_lm_blk_idx, local_vocab, rank);
     } else if (B_seq == 4) {
-        dspark_markov_add_batch_kernel<4><<<grid, 256, 0, stream>>>(
+        pdl_launch(dspark_markov_add_batch_kernel<4>, grid, 256, 0, stream, 
             (const __nv_bfloat16*)d_markov_w1, (const __nv_bfloat16*)d_markov_w2,
             t0, t1, t2, t3, d_logits_base, blk, step_in_blk,
             g_lm_blk_val, g_lm_blk_idx, local_vocab, rank);
@@ -4647,7 +4677,7 @@ extern "C" void v4_dspark_markov_add_argmax_batch(
         }
         return;
     }
-    reduce_argmax_blocks_kernel<<<B_seq, 256, 0, stream>>>(
+    pdl_launch(reduce_argmax_blocks_kernel, B_seq, 256, 0, stream, 
         g_lm_blk_val, g_lm_blk_idx, d_max_val, d_max_idx, grid);
 }
 
@@ -4658,7 +4688,7 @@ __global__ void topk_lse_f32_kernel(
     int32_t* __restrict__ top_idxs,
     float* __restrict__ lse_out,
     int local_vocab, int K
-) {
+) { PDL_WAIT();
     int b = blockIdx.x;
     int tid = threadIdx.x;
     int wid = tid >> 5;
@@ -4798,7 +4828,7 @@ extern "C" void v4_topk_lse_f32(
     float* d_top_vals, int32_t* d_top_idxs, float* d_lse,
     int B, int local_vocab, int K, cudaStream_t stream) {
     if (B <= 0 || K <= 0) return;
-    topk_lse_f32_kernel<<<B, 256, 0, stream>>>(d_logits, d_inv_temps, d_top_vals, d_top_idxs, d_lse, local_vocab, K);
+    pdl_launch(topk_lse_f32_kernel, B, 256, 0, stream, d_logits, d_inv_temps, d_top_vals, d_top_idxs, d_lse, local_vocab, K);
 }
 
 extern "C" void v4_prealloc_scratch(int max_batch) {
