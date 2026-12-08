@@ -1020,6 +1020,31 @@ static int mma_threads(int B) {
     return B <= 64 ? env : 256;
 }
 
+// R1: batch size at which the dense GEMM wrappers switch from the chunk kernels (row results do not depend on
+// the chunk split) to the tensor-core kernels. Default 16 keeps the old behaviour. DSV4_MMA_MIN_B=64 keeps
+// every decode verify width (up to 24 rows) on the chunk kernels so the verify row count cannot change tokens.
+static int mma_min_b() {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("DSV4_MMA_MIN_B"); v = e ? atoi(e) : 16; if (v < 1) v = 16; }
+    return v;
+}
+
+// R1f: number of 8-row batch tiles per CTA in the tensor-core GEMMs. The kernels used MT=4 (32 batch rows) for every
+// B, so 6 verify rows (C=1) or 24 rows (C=4) padded to 32 and paid for the empty tiles in X loads, shared memory and
+// MMAs. Each batch row is its own MMA column and keeps its own accumulators, so the per-row math and accumulate order
+// do not depend on MT: the output is bit-identical. B > 32 (prefill) keeps MT=4. DSV4_MMA_MT_FIT=0 restores MT=4.
+static int mma_mt(int B) {
+    static int fit = -1;
+    if (fit < 0) { const char* e = getenv("DSV4_MMA_MT_FIT"); fit = (e && e[0] == '0') ? 0 : 1; }
+    if (!fit || B > 32) return 4;
+    return (B + 7) / 8;
+}
+#define MMA_MT_SWITCH(MTV, ...) do { switch (MTV) { \
+    case 1: { constexpr int MT_ = 1; __VA_ARGS__; } break; \
+    case 2: { constexpr int MT_ = 2; __VA_ARGS__; } break; \
+    case 3: { constexpr int MT_ = 3; __VA_ARGS__; } break; \
+    default: { constexpr int MT_ = 4; __VA_ARGS__; } break; } } while (0)
+
 // H15: software-pipelined main loop shared by fp8_b128_mma_kernel and grouped_wo_a_mma_kernel.
 // Same per-output math and accumulate order as before (bit-identical). Changes: the weights and X rows for
 // K-block kb+1 are loaded into registers before the MMAs of block kb, X shared memory is double buffered,
@@ -1277,10 +1302,11 @@ static void dispatch_fp8_b128(
     const void* d_x, const uint8_t* W, const uint8_t* S, __nv_bfloat16* Y,
     int B, int N, int K, cudaStream_t stream) {
     const __nv_bfloat16* X = (const __nv_bfloat16*)d_x;
-    if (B >= 16 && (N % 128 == 0) && (K % 128 == 0)) {
+    if (B >= mma_min_b() && (N % 128 == 0) && (K % 128 == 0)) {
         int thr = mma_threads(B);
-        dim3 grid(N / (thr / 2), (B + 31) / 32);
-        fp8_b128_mma_kernel<4, ACCUM><<<grid, thr, 0, stream>>>(X, W, S, Y, B, N, K);
+        int mt = mma_mt(B);
+        dim3 grid(N / (thr / 2), (B + mt * 8 - 1) / (mt * 8));
+        MMA_MT_SWITCH(mt, (fp8_b128_mma_kernel<MT_, ACCUM><<<grid, thr, 0, stream>>>(X, W, S, Y, B, N, K)));
         return;
     }
     int threads = 128;
@@ -1442,10 +1468,11 @@ extern "C" void v4_grouped_wo_a_fp8(
     int B, int G, int R, int D_in, cudaStream_t stream) {
     const __nv_bfloat16* O = (const __nv_bfloat16*)d_o;
     __nv_bfloat16* Y = (__nv_bfloat16*)d_y;
-    if (B >= 16 && (R % 128 == 0) && (D_in % 128 == 0)) {
+    if (B >= mma_min_b() && (R % 128 == 0) && (D_in % 128 == 0)) {
         int thr = mma_threads(B);
-        dim3 grid((G * R) / (thr / 2), (B + 31) / 32);
-        grouped_wo_a_mma_kernel<4><<<grid, thr, 0, stream>>>(O, d_w, d_s, Y, B, G, R, D_in);
+        int mt = mma_mt(B);
+        dim3 grid((G * R) / (thr / 2), (B + mt * 8 - 1) / (mt * 8));
+        MMA_MT_SWITCH(mt, (grouped_wo_a_mma_kernel<MT_><<<grid, thr, 0, stream>>>(O, d_w, d_s, Y, B, G, R, D_in)));
         return;
     }
     int warps_per_blk = 4;
@@ -2046,11 +2073,12 @@ extern "C" void v4_compressor_step(
             else if (rem >= 2) { compressor_proj_splitk_kernel<2><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 2; }
             else               { compressor_proj_splitk_kernel<1><<<cdim, 128, 0, stream>>>(xb, wk, wgt, kvo, sco, dim, cdim); done += 1; }
         }
-    } else if (B >= 16 && (cdim % 128 == 0) && (dim % 128 == 0)) {
+    } else if (B >= mma_min_b() && (cdim % 128 == 0) && (dim % 128 == 0)) {
         int thr = mma_threads(B);
-        dim3 g_mma(cdim / (thr / 2), (B + 31) / 32);
-        bf16_mma_f32out_kernel<4><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wkv, dst_kv, B, cdim, dim);
-        bf16_mma_f32out_kernel<4><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wgate, dst_sc, B, cdim, dim);
+        int mt = mma_mt(B);
+        dim3 g_mma(cdim / (thr / 2), (B + mt * 8 - 1) / (mt * 8));
+        MMA_MT_SWITCH(mt, (bf16_mma_f32out_kernel<MT_><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wkv, dst_kv, B, cdim, dim)));
+        MMA_MT_SWITCH(mt, (bf16_mma_f32out_kernel<MT_><<<g_mma, thr, 0, stream>>>((const __nv_bfloat16*)d_x, (const __nv_bfloat16*)comp_wgate, dst_sc, B, cdim, dim)));
     } else {
     int done = 0;
     while (done < B) {
@@ -3013,10 +3041,11 @@ extern "C" void v4_moe_gate(
         return;
     }
     ensure_gate_scratch();
-    if (B >= 16 && (n_experts % 128 == 0) && (dim % 128 == 0)) {
+    if (B >= mma_min_b() && (n_experts % 128 == 0) && (dim % 128 == 0)) {
         int thr = mma_threads(B);
-        dim3 g_mma(n_experts / (thr / 2), (B + 31) / 32);
-        bf16_mma_f32out_kernel<4, true><<<g_mma, thr, 0, stream>>>(X, W, g_gate_scores, B, n_experts, dim);
+        int mt = mma_mt(B);
+        dim3 g_mma(n_experts / (thr / 2), (B + mt * 8 - 1) / (mt * 8));
+        MMA_MT_SWITCH(mt, (bf16_mma_f32out_kernel<MT_, true><<<g_mma, thr, 0, stream>>>(X, W, g_gate_scores, B, n_experts, dim)));
     } else {
     int grid = (n_experts + 3) / 4; // 64 blocks x 4 warps = 256 warps
     int done = 0;
@@ -3182,12 +3211,13 @@ extern "C" void v4_shared_fp8_w13_swiglu(
     void* d_inter, int B, int inter_local, int dim, float swiglu_limit, cudaStream_t stream) {
     const __nv_bfloat16* X = (const __nv_bfloat16*)d_x;
     __nv_bfloat16* Y = (__nv_bfloat16*)d_inter;
-    if (B >= 16 && (inter_local % 128 == 0) && (dim % 128 == 0)) {
+    if (B >= mma_min_b() && (inter_local % 128 == 0) && (dim % 128 == 0)) {
         ensure_sh_w3_tmp();
         int thr = mma_threads(B);
-        dim3 g_mma(inter_local / (thr / 2), (B + 31) / 32);
-        fp8_b128_mma_kernel<4, false><<<g_mma, thr, 0, stream>>>(X, w1, s1, Y, B, inter_local, dim);
-        fp8_b128_mma_kernel<4, false><<<g_mma, thr, 0, stream>>>(X, w3, s3, g_sh_w3_tmp, B, inter_local, dim);
+        int mt = mma_mt(B);
+        dim3 g_mma(inter_local / (thr / 2), (B + mt * 8 - 1) / (mt * 8));
+        MMA_MT_SWITCH(mt, (fp8_b128_mma_kernel<MT_, false><<<g_mma, thr, 0, stream>>>(X, w1, s1, Y, B, inter_local, dim)));
+        MMA_MT_SWITCH(mt, (fp8_b128_mma_kernel<MT_, false><<<g_mma, thr, 0, stream>>>(X, w3, s3, g_sh_w3_tmp, B, inter_local, dim)));
         int tot = B * inter_local;
         bf16_swiglu_mul_kernel<<<(tot + 255) / 256, 256, 0, stream>>>(Y, g_sh_w3_tmp, tot, swiglu_limit);
         return;
@@ -3407,6 +3437,7 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
     const int32_t* __restrict__ sorted_slots,
     const int32_t* __restrict__ num_unique_ptr,
     float* __restrict__ out_fp32,
+    float* __restrict__ part,
     int topk, int dim, int inter_local
 ) {
     int u = blockIdx.y;
@@ -3522,14 +3553,24 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
             int m0 = mt * 8 + t * 2;
             int m1 = m0 + 1;
             if (m0 < m_cnt) {
-                int tk = sm_toks[m0];
-                if (row0 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row0], acc[mt][0]);
-                if (row1 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row1], acc[mt][2]);
+                int tk = sm_toks[m0]; int sl = sm_slots[m0];
+                if (part) {
+                    if (row0 < dim) part[(size_t)sl * dim + row0] = acc[mt][0];
+                    if (row1 < dim) part[(size_t)sl * dim + row1] = acc[mt][2];
+                } else {
+                    if (row0 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row0], acc[mt][0]);
+                    if (row1 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row1], acc[mt][2]);
+                }
             }
             if (m1 < m_cnt) {
-                int tk = sm_toks[m1];
-                if (row0 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row0], acc[mt][1]);
-                if (row1 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row1], acc[mt][3]);
+                int tk = sm_toks[m1]; int sl = sm_slots[m1];
+                if (part) {
+                    if (row0 < dim) part[(size_t)sl * dim + row0] = acc[mt][1];
+                    if (row1 < dim) part[(size_t)sl * dim + row1] = acc[mt][3];
+                } else {
+                    if (row0 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row0], acc[mt][1]);
+                    if (row1 < dim) atomicAdd(&out_fp32[(size_t)tk * dim + row1], acc[mt][3]);
+                }
             }
         }
         __syncthreads();
@@ -3659,6 +3700,14 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_m1_kernel(
 // B > 1 EXPERT-DEDUPLICATED W1+W3+SwiGLU:
 // Grid: (inter_local / 4, max_unique_blocks). Each blockId.y checks `if (u >= *num_unique) return;` -> ZERO CPU sync needed!
 // Loads each unique active expert's W1 & W3 ONCE and multiplies against all tokens routed to that expert!
+// R1c: DSV4_MOE_INV=1 makes the MoE dedup kernels use one arithmetic order whatever number of rows share an expert
+// (the count==1, count==2 and count>=3 paths differ in rounding, so a row's result used to depend on its neighbours).
+static int moe_inv() {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("DSV4_MOE_INV"); v = (e && e[0] == '1') ? 1 : 0; }
+    return v;
+}
+
 __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
     const __half* __restrict__ X_fp16,     // [B, dim] FP16
     const uint8_t* __restrict__ W1_base,
@@ -3671,7 +3720,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
     const int32_t* __restrict__ sorted_slots,
     const int32_t* __restrict__ num_unique_ptr,
     __half* __restrict__ inter_out,        // [B * topk, inter_local] FP16
-    int topk, int inter_local, int dim, float swiglu_limit
+    int topk, int inter_local, int dim, float swiglu_limit, int inv
 ) {
     int u = blockIdx.y;
     if (u >= *num_unique_ptr) return;
@@ -3742,7 +3791,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
         return;
     }
 
-    if (count == 2) {
+    if (count == 2 && !inv) {
         int s0 = sorted_slots[s_start], s1 = sorted_slots[s_start + 1];
         int t0 = s0 / topk, t1 = s1 / topk;
         float a10 = 0.0f, a11 = 0.0f, a30 = 0.0f, a31 = 0.0f;
@@ -3828,16 +3877,29 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
             uint32_t u3[4] = {wv3.x, wv3.y, wv3.z, wv3.w};
 
             // Stream 8 FP4 values (1 uint32 = 4 half2) at a time across all m_cnt tokens -> low registers, high BW!
-            __half2 h1[6], h3[6];
+            __half2 h1[6], h3[6], h1b[6], h3b[6];
             #pragma unroll
-            for (int m = 0; m < 6; ++m) { h1[m] = __float2half2_rn(0.0f); h3[m] = __float2half2_rn(0.0f); }
+            for (int m = 0; m < 6; ++m) { h1[m] = __float2half2_rn(0.0f); h3[m] = __float2half2_rn(0.0f); h1b[m] = __float2half2_rn(0.0f); h3b[m] = __float2half2_rn(0.0f); }
 
             #pragma unroll
             for (int c = 0; c < 4; ++c) {
                 __half2 a0, a1, a2, a3, b0, b1, b2, b3;
                 cvt_fp4x8_to_h2x4(u1[c], a0, a1, a2, a3);
                 cvt_fp4x8_to_h2x4(u3[c], b0, b1, b2, b3);
-                for (int m = 0; m < m_cnt; ++m) {
+                if (inv) {
+                    // R1c: same two-accumulator order as the count==1 path, so a row's result does not
+                    // depend on how many other rows share the expert.
+                    _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
+                        const uint4* xv = reinterpret_cast<const uint4*>(X_fp16 + (size_t)toks[m] * dim + (b << 5));
+                        uint4 xq = __ldg(xv + c);
+                        const __half2* xh = reinterpret_cast<const __half2*>(&xq);
+                        h1[m] = __hfma2(xh[0], a0, h1[m]); h1b[m] = __hfma2(xh[1], a1, h1b[m]);
+                        h1[m] = __hfma2(xh[2], a2, h1[m]); h1b[m] = __hfma2(xh[3], a3, h1b[m]);
+                        h3[m] = __hfma2(xh[0], b0, h3[m]); h3b[m] = __hfma2(xh[1], b1, h3b[m]);
+                        h3[m] = __hfma2(xh[2], b2, h3[m]); h3b[m] = __hfma2(xh[3], b3, h3b[m]);
+                    }
+                } else
+                _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
                     const uint4* xv = reinterpret_cast<const uint4*>(X_fp16 + (size_t)toks[m] * dim + (b << 5));
                     uint4 xq = __ldg(xv + c);
                     const __half2* xh = reinterpret_cast<const __half2*>(&xq);
@@ -3851,14 +3913,14 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
                     h3[m] = __hfma2(xh[3], b3, t3);
                 }
             }
-            for (int m = 0; m < m_cnt; ++m) {
-                float2 f1 = __half22float2(h1[m]);
-                float2 f3 = __half22float2(h3[m]);
+            _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
+                float2 f1 = __half22float2(inv ? __hadd2(h1[m], h1b[m]) : h1[m]);
+                float2 f3 = __half22float2(inv ? __hadd2(h3[m], h3b[m]) : h3[m]);
                 acc1[m] = fmaf(f1.x + f1.y, sc1, acc1[m]);
                 acc3[m] = fmaf(f3.x + f3.y, sc3, acc3[m]);
             }
         }
-        for (int m = 0; m < m_cnt; ++m) {
+        _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
             float g = warp_reduce_sum(acc1[m]);
             float uv = warp_reduce_sum(acc3[m]);
             if (lane == 0) {
@@ -3909,7 +3971,7 @@ extern "C" void v4_moe_fp4_w13_swiglu(
             moe_fp4_w13_swiglu_dedup_kernel<<<grid, warps_per_blk * 32, 0, stream>>>(
                 (const __half*)d_x_fp16, w1_base, s1_base, w3_base, s3_base, d_top_weights,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
-                (__half*)d_inter_fp16, topk, inter_local, dim, swiglu_limit);
+                (__half*)d_inter_fp16, topk, inter_local, dim, swiglu_limit, moe_inv());
         }
     }
 }
@@ -3975,7 +4037,8 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
     const int32_t* __restrict__ sorted_slots,
     const int32_t* __restrict__ num_unique_ptr,
     float* __restrict__ out_fp32,          // [B, dim] FP32 (atomicAdd)
-    int topk, int dim, int inter_local
+    float* __restrict__ part,              // [B*topk, dim] or null
+    int topk, int dim, int inter_local, int inv
 ) {
     int u = blockIdx.y;
     if (u >= *num_unique_ptr) return;
@@ -4030,8 +4093,11 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
         float v0 = warp_reduce_sum((sf0.x + sf0.y) * sc0);
         float v1 = warp_reduce_sum((sf1.x + sf1.y) * sc1);
         if (lane == 0) {
+            if (part) { part[(size_t)slot * dim + row0] = v0; part[(size_t)slot * dim + row0 + 1] = v1; }
+            else {
             atomicAdd(&out_fp32[(size_t)tok * dim + row0], v0);
             atomicAdd(&out_fp32[(size_t)tok * dim + row0 + 1], v1);
+            }
         }
         return;
     }
@@ -4046,18 +4112,31 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
                 toks[m]  = slots[m] / topk;
             } else { slots[m] = 0; toks[m] = 0; }
         }
-        __half2 hacc0[6], hacc1[6];
+        __half2 hacc0[6], hacc1[6], hacc0b[6], hacc1b[6];
         #pragma unroll
         for (int m = 0; m < 6; ++m) {
             hacc0[m] = __float2half2_rn(0.0f);
             hacc1[m] = __float2half2_rn(0.0f);
+            hacc0b[m] = __float2half2_rn(0.0f);
+            hacc1b[m] = __float2half2_rn(0.0f);
         }
         #pragma unroll
         for (int c = 0; c < 4; ++c) {
             __half2 a0, a1, a2, a3, b0, b1, b2, b3;
             cvt_fp4x8_to_h2x4(uw0[c], a0, a1, a2, a3);
             cvt_fp4x8_to_h2x4(uw1[c], b0, b1, b2, b3);
-            for (int m = 0; m < m_cnt; ++m) {
+            if (inv) {
+                _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
+                    const uint4* xv = reinterpret_cast<const uint4*>(inter_fp16 + (size_t)slots[m] * inter_local + (lane << 5));
+                    uint4 xq = __ldg(xv + c);
+                    const __half2* xh = reinterpret_cast<const __half2*>(&xq);
+                    hacc0[m] = __hfma2(xh[0], a0, hacc0[m]); hacc0b[m] = __hfma2(xh[1], a1, hacc0b[m]);
+                    hacc0[m] = __hfma2(xh[2], a2, hacc0[m]); hacc0b[m] = __hfma2(xh[3], a3, hacc0b[m]);
+                    hacc1[m] = __hfma2(xh[0], b0, hacc1[m]); hacc1b[m] = __hfma2(xh[1], b1, hacc1b[m]);
+                    hacc1[m] = __hfma2(xh[2], b2, hacc1[m]); hacc1b[m] = __hfma2(xh[3], b3, hacc1b[m]);
+                }
+            } else
+            _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
                 const uint4* xv = reinterpret_cast<const uint4*>(inter_fp16 + (size_t)slots[m] * inter_local + (lane << 5));
                 uint4 xq = __ldg(xv + c);
                 const __half2* xh = reinterpret_cast<const __half2*>(&xq);
@@ -4071,17 +4150,30 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
                 hacc1[m] = __hfma2(xh[3], b3, t1);
             }
         }
-        for (int m = 0; m < m_cnt; ++m) {
-            float2 sf0 = __half22float2(hacc0[m]);
-            float2 sf1 = __half22float2(hacc1[m]);
+        _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
+            float2 sf0 = __half22float2(inv ? __hadd2(hacc0[m], hacc0b[m]) : hacc0[m]);
+            float2 sf1 = __half22float2(inv ? __hadd2(hacc1[m], hacc1b[m]) : hacc1[m]);
             float v0 = warp_reduce_sum((sf0.x + sf0.y) * sc0);
             float v1 = warp_reduce_sum((sf1.x + sf1.y) * sc1);
             if (lane == 0) {
+                if (part) { part[(size_t)slots[m] * dim + row0] = v0; part[(size_t)slots[m] * dim + row0 + 1] = v1; }
+                else {
                 atomicAdd(&out_fp32[(size_t)toks[m] * dim + row0], v0);
                 atomicAdd(&out_fp32[(size_t)toks[m] * dim + row0 + 1], v1);
+                }
             }
         }
     }
+}
+
+// Deterministic MoE w2 reduce: fixed k order 0..topk-1 per (token,row), then add to BF16 out.
+__global__ void moe_w2_reduce_add_bf16_kernel(const float* __restrict__ part, __nv_bfloat16* __restrict__ dst, int n, int topk, int dim) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int tok = i / dim, row = i - tok * dim;
+    float a = 0.0f;
+    for (int k = 0; k < topk; ++k) a += part[((size_t)tok * topk + k) * dim + row];
+    dst[i] = __float2bfloat16(__bfloat162float(dst[i]) + a);
 }
 
 __global__ void fp32_add_to_bf16_kernel(const float* __restrict__ src, __nv_bfloat16* __restrict__ dst, int n) {
@@ -4103,7 +4195,10 @@ extern "C" void v4_moe_fp4_w2_add(
             (__nv_bfloat16*)d_out_bf16, topk, dim, inter_local);
     } else {
         ensure_moe_dedup_scratch();
-        cudaMemsetAsync(g_moe_w2_fp32, 0, (size_t)B * dim * sizeof(float), stream);
+        static int det_on = [](){ const char* e = getenv("DSV4_MOE_DET"); return (e && e[0]=='1') ? 1 : 0; }();
+        int use_part = det_on && ((size_t)B * topk * dim <= 4096ULL * 4096);
+        float* part = use_part ? g_moe_w2_fp32 : nullptr;
+        if (!use_part) cudaMemsetAsync(g_moe_w2_fp32, 0, (size_t)B * dim * sizeof(float), stream);
         int total_slots = B * topk;
         int max_u = (total_slots < 256) ? total_slots : 256;
         if (B >= 32 && (dim % 64 == 0) && (inter_local % 128 == 0)) {
@@ -4111,17 +4206,18 @@ extern "C" void v4_moe_fp4_w2_add(
             moe_fp4_w2_mma_kernel<4><<<grid, 128, 0, stream>>>(
                 (const __half*)d_inter_fp16, w2_base, s2_base,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
-                g_moe_w2_fp32, topk, dim, inter_local);
+                g_moe_w2_fp32, part, topk, dim, inter_local);
         } else {
             // 4 warps/block x 2 rows/warp = 8 rows/block!
             dim3 grid((dim + 7) / 8, max_u);
             moe_fp4_w2_dedup_kernel<<<grid, 128, 0, stream>>>(
                 (const __half*)d_inter_fp16, w2_base, s2_base,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
-                g_moe_w2_fp32, topk, dim, inter_local);
+                g_moe_w2_fp32, part, topk, dim, inter_local, moe_inv());
         }
         int tot = B * dim;
-        fp32_add_to_bf16_kernel<<<(tot + 255) / 256, 256, 0, stream>>>(g_moe_w2_fp32, (__nv_bfloat16*)d_out_bf16, tot);
+        if (use_part) moe_w2_reduce_add_bf16_kernel<<<(tot + 255) / 256, 256, 0, stream>>>(part, (__nv_bfloat16*)d_out_bf16, tot, topk, dim);
+        else fp32_add_to_bf16_kernel<<<(tot + 255) / 256, 256, 0, stream>>>(g_moe_w2_fp32, (__nv_bfloat16*)d_out_bf16, tot);
     }
 }
 
