@@ -3868,7 +3868,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
                 if (inv) {
                     // R1c: same two-accumulator order as the count==1 path, so a row's result does not
                     // depend on how many other rows share the expert.
-                    for (int m = 0; m < m_cnt; ++m) {
+                    _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
                         const uint4* xv = reinterpret_cast<const uint4*>(X_fp16 + (size_t)toks[m] * dim + (b << 5));
                         uint4 xq = __ldg(xv + c);
                         const __half2* xh = reinterpret_cast<const __half2*>(&xq);
@@ -3878,7 +3878,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
                         h3[m] = __hfma2(xh[2], b2, h3[m]); h3b[m] = __hfma2(xh[3], b3, h3b[m]);
                     }
                 } else
-                for (int m = 0; m < m_cnt; ++m) {
+                _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
                     const uint4* xv = reinterpret_cast<const uint4*>(X_fp16 + (size_t)toks[m] * dim + (b << 5));
                     uint4 xq = __ldg(xv + c);
                     const __half2* xh = reinterpret_cast<const __half2*>(&xq);
@@ -3892,14 +3892,14 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
                     h3[m] = __hfma2(xh[3], b3, t3);
                 }
             }
-            for (int m = 0; m < m_cnt; ++m) {
+            _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
                 float2 f1 = __half22float2(inv ? __hadd2(h1[m], h1b[m]) : h1[m]);
                 float2 f3 = __half22float2(inv ? __hadd2(h3[m], h3b[m]) : h3[m]);
                 acc1[m] = fmaf(f1.x + f1.y, sc1, acc1[m]);
                 acc3[m] = fmaf(f3.x + f3.y, sc3, acc3[m]);
             }
         }
-        for (int m = 0; m < m_cnt; ++m) {
+        _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
             float g = warp_reduce_sum(acc1[m]);
             float uv = warp_reduce_sum(acc3[m]);
             if (lane == 0) {
@@ -4105,7 +4105,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
             cvt_fp4x8_to_h2x4(uw0[c], a0, a1, a2, a3);
             cvt_fp4x8_to_h2x4(uw1[c], b0, b1, b2, b3);
             if (inv) {
-                for (int m = 0; m < m_cnt; ++m) {
+                _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
                     const uint4* xv = reinterpret_cast<const uint4*>(inter_fp16 + (size_t)slots[m] * inter_local + (lane << 5));
                     uint4 xq = __ldg(xv + c);
                     const __half2* xh = reinterpret_cast<const __half2*>(&xq);
@@ -4115,7 +4115,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
                     hacc1[m] = __hfma2(xh[2], b2, hacc1[m]); hacc1b[m] = __hfma2(xh[3], b3, hacc1b[m]);
                 }
             } else
-            for (int m = 0; m < m_cnt; ++m) {
+            _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
                 const uint4* xv = reinterpret_cast<const uint4*>(inter_fp16 + (size_t)slots[m] * inter_local + (lane << 5));
                 uint4 xq = __ldg(xv + c);
                 const __half2* xh = reinterpret_cast<const __half2*>(&xq);
@@ -4129,7 +4129,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w2_dedup_kernel(
                 hacc1[m] = __hfma2(xh[3], b3, t1);
             }
         }
-        for (int m = 0; m < m_cnt; ++m) {
+        _Pragma("unroll") for (int m = 0; m < 6 && m < m_cnt; ++m) {
             float2 sf0 = __half22float2(inv ? __hadd2(hacc0[m], hacc0b[m]) : hacc0[m]);
             float2 sf1 = __half22float2(inv ? __hadd2(hacc1[m], hacc1b[m]) : hacc1[m]);
             float v0 = warp_reduce_sum((sf0.x + sf0.y) * sc0);
