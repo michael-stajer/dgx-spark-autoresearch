@@ -85,6 +85,36 @@ fn run_ar1_generate(eng: &mut Engine, prompt_ids: &[i32], max_new: usize, profil
     (gen, ttft_s, dec_s)
 }
 
+/// R6: lossless prompt-lookup. If the last `n` tokens of `hist` also occur earlier, and a full
+/// continuation of `cand.len()-1` tokens follows that occurrence, use it as the draft.
+/// Verification is unchanged, so only acceptance changes. Env DSV4_LOOKUP_N (0 = off).
+fn lookup_n() -> usize {
+    use std::sync::OnceLock;
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        let n = std::env::var("DSV4_LOOKUP_N").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        eprintln!("[config] lookup_n={n}");
+        n
+    })
+}
+fn lookup_override(hist: &[i32], cand: &mut [i32]) -> bool {
+    let n = lookup_n();
+    let need = cand.len() - 1;
+    if n == 0 || hist.len() < n + need + 1 { return false; }
+    let tail = &hist[hist.len() - n..];
+    let last_start = hist.len() - n - need; // occurrence must leave `need` tokens before the tail
+    let mut i = last_start as isize;
+    while i >= 0 {
+        let iu = i as usize;
+        if &hist[iu..iu + n] == tail {
+            cand[1..].copy_from_slice(&hist[iu + n..iu + n + need]);
+            return true;
+        }
+        i -= 1;
+    }
+    false
+}
+
 fn run_dspark_generate(eng: &mut Engine, prompt_ids: &[i32], max_new: usize, profile: bool, trace: bool) -> (Vec<i32>, f64, f64, usize, usize) {
     eng.reset_caches().unwrap();
     let t_pf = Instant::now();
@@ -105,7 +135,12 @@ fn run_dspark_generate(eng: &mut Engine, prompt_ids: &[i32], max_new: usize, pro
         let draft_all = eng.mtp_draft(&[cur_tok], &[main_last_pos], &[0], 5);
         let d_mtp = t0.elapsed().as_secs_f64() * 1000.0;
         if profile && steps == 3 && eng.rank == 0 { eprintln!("[profile MTP B=5] mtp_draft={d_mtp:.2}ms"); }
-        let cand = &draft_all[0];
+        let mut cand_v = draft_all[0].clone();
+        if lookup_n() > 0 {
+            let mut h = prompt_ids.to_vec(); h.extend_from_slice(&gen);
+            lookup_override(&h, &mut cand_v);
+        }
+        let cand = &cand_v;
         let p0 = main_last_pos + 1;
         let positions: Vec<i32> = (0..cand.len()).map(|j| p0 + j as i32).collect();
         let seq_ids = vec![0i32; cand.len()];
@@ -217,8 +252,14 @@ fn run_batch_dspark(eng: &mut Engine, prompts: &[Vec<i32>], max_new: usize, draf
     let mut total_emitted = conc;
     let mut emitted_at_warmup = conc;
     while gens.iter().all(|g| g.len() < max_new) {
-        let draft_all = eng.mtp_draft(&cur_toks, &main_last_pos, &seq_ids, draft_k);
+        let mut draft_all = eng.mtp_draft(&cur_toks, &main_last_pos, &seq_ids, draft_k);
         let blk = draft_k.min(draft_all[0].len() - 1);
+        if lookup_n() > 0 {
+            for s in 0..conc {
+                let mut h = prompts[s].clone(); h.extend_from_slice(&gens[s]);
+                lookup_override(&h, &mut draft_all[s][..blk + 1]);
+            }
+        }
         let mut flat_toks = Vec::with_capacity(conc * (blk + 1));
         let mut flat_pos = Vec::with_capacity(conc * (blk + 1));
         let mut flat_sids = Vec::with_capacity(conc * (blk + 1));
