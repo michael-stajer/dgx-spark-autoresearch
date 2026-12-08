@@ -779,7 +779,8 @@ __global__ void hc_head_rmsnorm_kernel(
     const float* __restrict__ hc_base,      // [4]
     const __nv_bfloat16* __restrict__ w,    // [dim]
     __nv_bfloat16* __restrict__ out,        // [B, dim]
-    int dim, float norm_eps, float hc_eps
+    int dim, float norm_eps, float hc_eps,
+    __nv_bfloat16* __restrict__ xpre        // optional [B, dim] pre-norm hc_head output (confidence head input)
 ) {
     int b = blockIdx.x;
     int tid = threadIdx.x;
@@ -823,6 +824,7 @@ __global__ void hc_head_rmsnorm_kernel(
         y = __bfloat162float(__float2bfloat16(y));
         vals[cnt++] = y;
         sq2 = fmaf(y, y, sq2);
+        if (xpre) xpre[(size_t)b * dim + d] = __float2bfloat16(y);
     }
     float total_sq2 = block_reduce_sum(sq2);
     float inv_rms = rsqrtf(total_sq2 / (float)dim + norm_eps);
@@ -840,7 +842,43 @@ extern "C" void v4_hc_head_rmsnorm(
     (void)hc_mult;
     hc_head_rmsnorm_kernel<<<B, 256, 0, stream>>>(
         (const __nv_bfloat16*)d_h, hc_fn, hc_scale, hc_base,
-        (const __nv_bfloat16*)norm_w, (__nv_bfloat16*)d_out, dim, norm_eps, hc_eps);
+        (const __nv_bfloat16*)norm_w, (__nv_bfloat16*)d_out, dim, norm_eps, hc_eps, nullptr);
+}
+
+extern "C" void v4_hc_head_rmsnorm_pre(
+    const void* d_h, const float* hc_fn, const float* hc_scale, const float* hc_base,
+    const void* norm_w, void* d_out, void* d_xpre,
+    int B, int dim, int hc_mult, float norm_eps, float hc_eps, cudaStream_t stream) {
+    (void)hc_mult;
+    hc_head_rmsnorm_kernel<<<B, 256, 0, stream>>>(
+        (const __nv_bfloat16*)d_h, hc_fn, hc_scale, hc_base,
+        (const __nv_bfloat16*)norm_w, (__nv_bfloat16*)d_out, dim, norm_eps, hc_eps,
+        (__nv_bfloat16*)d_xpre);
+}
+
+// DSpark confidence logit per draft row: w . [xpre_row | markov_w1[tok_prev]] (fp32 accumulate).
+__global__ void dspark_confidence_kernel(
+    const __nv_bfloat16* __restrict__ xpre, const __nv_bfloat16* __restrict__ w,
+    const __nv_bfloat16* __restrict__ markov_w1, const int32_t* __restrict__ tok_prev,
+    float* __restrict__ conf, int dim, int rank
+) {
+    int r = blockIdx.x;
+    int tid = threadIdx.x;
+    const __nv_bfloat16* x = xpre + (size_t)r * dim;
+    const __nv_bfloat16* e = markov_w1 + (size_t)tok_prev[r] * rank;
+    float acc = 0.f;
+    for (int d = tid; d < dim; d += blockDim.x) acc = fmaf(__bfloat162float(w[d]), __bfloat162float(x[d]), acc);
+    for (int k = tid; k < rank; k += blockDim.x) acc = fmaf(__bfloat162float(w[dim + k]), __bfloat162float(e[k]), acc);
+    float tot = block_reduce_sum(acc);
+    if (tid == 0) conf[r] = tot;
+}
+
+extern "C" void v4_dspark_confidence(
+    const void* d_xpre, const void* d_w, const void* d_markov_w1, const int32_t* d_tok_prev,
+    float* d_conf, int rows, int dim, int rank, cudaStream_t stream) {
+    dspark_confidence_kernel<<<rows, 256, 0, stream>>>(
+        (const __nv_bfloat16*)d_xpre, (const __nv_bfloat16*)d_w, (const __nv_bfloat16*)d_markov_w1,
+        d_tok_prev, d_conf, dim, rank);
 }
 
 __global__ void hc_mean_store_kernel(

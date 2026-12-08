@@ -116,6 +116,7 @@ pub struct MtpExtraWeights {
     pub hc_head_scale: DevBuf,
     pub markov_w1: DevBuf,
     pub markov_w2: DevBuf,
+    pub conf_w: DevBuf,
 }
 
 pub struct ModelWeights {
@@ -357,6 +358,7 @@ impl ModelWeights {
                 hc_head_scale: DevBuf::alloc(4)?,
                 markov_w1: DevBuf::alloc(cfg.vocab_size * cfg.dspark_markov_rank * 2)?,
                 markov_w2: DevBuf::alloc((cfg.vocab_size / 2) * cfg.dspark_markov_rank * 2)?,
+                conf_w: DevBuf::alloc((cfg.dim + cfg.dspark_markov_rank) * 2)?,
             })
         } else {
             None
@@ -386,6 +388,7 @@ impl ModelWeights {
             dests.insert("mtp.2.hc_head_scale".into(), Dest { ptr: extra.hc_head_scale.ptr as *mut u8, offset: 0, expected_bytes: extra.hc_head_scale.bytes, mode: ShardMode::Full });
             dests.insert("mtp.2.markov_head.markov_w1.weight".into(), Dest { ptr: extra.markov_w1.ptr as *mut u8, offset: 0, expected_bytes: extra.markov_w1.bytes, mode: ShardMode::Full });
             dests.insert("mtp.2.markov_head.markov_w2.weight".into(), Dest { ptr: extra.markov_w2.ptr as *mut u8, offset: 0, expected_bytes: extra.markov_w2.bytes, mode: ShardMode::RowHalf });
+            dests.insert("mtp.2.confidence_head.proj.weight".into(), Dest { ptr: extra.conf_w.ptr as *mut u8, offset: 0, expected_bytes: extra.conf_w.bytes, mode: ShardMode::Full });
         }
 
         let idx_txt = fs::read_to_string(model_dir.join("model.safetensors.index.json")).map_err(|e| e.to_string())?;

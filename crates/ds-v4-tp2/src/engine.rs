@@ -88,6 +88,11 @@ pub struct Engine {
     pub d_logits: DevBuf,
     pub d_max_val: DevBuf,
     pub d_max_idx: DevBuf,
+    pub d_xpre: DevBuf,
+    pub d_conf: DevBuf,
+    pub d_tok_prev: DevBuf,
+    pub conf_stats: bool,
+    pub last_conf: RefCell<Vec<f32>>,
     pub d_inv_temps: DevBuf,
     pub d_top_vals: DevBuf,
     pub d_top_idxs: DevBuf,
@@ -333,6 +338,11 @@ impl Engine {
             d_logits: DevBuf::alloc((max_seqs * (cfg.dspark_block_size + 1)).max(32) * local_vocab * 4)?,
             d_max_val: DevBuf::alloc(max_batch * 4)?,
             d_max_idx: DevBuf::alloc(max_batch * 4)?,
+            d_xpre: DevBuf::alloc((max_seqs * cfg.dspark_block_size).max(32) * cfg.dim * 2)?,
+            d_conf: DevBuf::alloc((max_seqs * cfg.dspark_block_size).max(32) * 4)?,
+            d_tok_prev: DevBuf::alloc((max_seqs * cfg.dspark_block_size).max(32) * 4)?,
+            conf_stats: std::env::var("DSV4_CONF_STATS").map_or(false, |v| v == "1"),
+            last_conf: RefCell::new(Vec::new()),
             d_inv_temps: DevBuf::alloc(32 * 4)?,
             d_top_vals: DevBuf::alloc(32 * TOPK_K * 4)?,
             d_top_idxs: DevBuf::alloc(32 * TOPK_K * 4)?,
@@ -1579,13 +1589,14 @@ impl Engine {
                 self.d_post.ptr as *const f32, self.d_comb.ptr as *const f32,
                 b_tot as c_int, cfg.dim as c_int, cfg.hc_mult as c_int, self.stream,
             );
-            v4_hc_head_rmsnorm(
+            v4_hc_head_rmsnorm_pre(
                 self.d_mtp_h.ptr,
                 extra.hc_head_fn.ptr as *const f32,
                 extra.hc_head_scale.ptr as *const f32,
                 extra.hc_head_base.ptr as *const f32,
                 extra.final_norm.ptr,
                 self.d_x_norm.ptr,
+                self.d_xpre.ptr,
                 b_tot as c_int, cfg.dim as c_int, cfg.hc_mult as c_int,
                 cfg.norm_eps, cfg.hc_eps, self.stream,
             );
@@ -1723,13 +1734,14 @@ impl Engine {
                 self.run_layer_ffn(ml, b_tot, self.d_mtp_h.ptr);
             }
             unsafe {
-                v4_hc_head_rmsnorm(
+                v4_hc_head_rmsnorm_pre(
                     self.d_mtp_h.ptr,
                     extra.hc_head_fn.ptr as *const f32,
                     extra.hc_head_scale.ptr as *const f32,
                     extra.hc_head_base.ptr as *const f32,
                     extra.final_norm.ptr,
                     self.d_x_norm.ptr,
+                    self.d_xpre.ptr,
                     b_tot as c_int, cfg.dim as c_int, cfg.hc_mult as c_int,
                     cfg.norm_eps, cfg.hc_eps, self.stream,
                 );
@@ -1770,6 +1782,28 @@ impl Engine {
             for s in 0..b_seq {
                 out[s].push(picked[s]);
             }
+        }
+        if self.conf_stats {
+            // Diagnostic only: confidence logit for each draft row j of each sequence,
+            // fed by the token that preceded it. Row index s*blk+j.
+            let mut tp = vec![0i32; b_tot];
+            for s in 0..b_seq {
+                for j in 0..blk {
+                    tp[s * blk + j] = if j < out[s].len() { out[s][j] } else { 0 };
+                }
+            }
+            let mut conf = vec![0f32; b_tot];
+            unsafe {
+                v4_cuda_memcpy_h2d_async_staged(self.d_tok_prev.ptr, tp.as_ptr() as *const c_void, b_tot * 4, self.stream);
+                v4_dspark_confidence(
+                    self.d_xpre.ptr as *const c_void, extra.conf_w.ptr as *const c_void, extra.markov_w1.ptr as *const c_void,
+                    self.d_tok_prev.ptr as *const i32, self.d_conf.ptr as *mut f32,
+                    b_tot as c_int, cfg.dim as c_int, cfg.dspark_markov_rank as c_int, self.stream,
+                );
+                v4_cuda_stream_sync(self.stream);
+                v4_cuda_memcpy_d2h(conf.as_mut_ptr() as *mut c_void, self.d_conf.ptr, b_tot * 4);
+            }
+            *self.last_conf.borrow_mut() = conf;
         }
         out
     }

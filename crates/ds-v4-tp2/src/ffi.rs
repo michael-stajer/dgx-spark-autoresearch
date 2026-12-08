@@ -72,6 +72,15 @@ extern "C" {
         norm_w: *const c_void, d_out: *mut c_void,
         b: c_int, dim: c_int, hc_mult: c_int, norm_eps: f32, hc_eps: f32, stream: CudaStream,
     );
+    pub fn v4_hc_head_rmsnorm_pre(
+        d_h: *const c_void, hc_fn: *const f32, hc_scale: *const f32, hc_base: *const f32,
+        norm_w: *const c_void, d_out: *mut c_void, d_xpre: *mut c_void,
+        b: c_int, dim: c_int, hc_mult: c_int, norm_eps: f32, hc_eps: f32, stream: CudaStream,
+    );
+    pub fn v4_dspark_confidence(
+        d_xpre: *const c_void, d_w: *const c_void, d_markov_w1: *const c_void, d_tok_prev: *const i32,
+        d_conf: *mut f32, rows: c_int, dim: c_int, rank: c_int, stream: CudaStream,
+    );
     pub fn v4_hc_mean_store(
         d_h: *const c_void, d_main_hidden: *mut c_void,
         b: c_int, dim: c_int, hc_mult: c_int, slot: c_int, n_slots: c_int, stream: CudaStream,

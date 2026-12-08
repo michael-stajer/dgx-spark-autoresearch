@@ -80,6 +80,14 @@ void v4_hc_head_rmsnorm(
     const void* norm_w, void* d_out,
     int B, int dim, int hc_mult, float norm_eps, float hc_eps, cudaStream_t stream);
 
+void v4_hc_head_rmsnorm_pre(
+    const void* d_h, const float* hc_fn, const float* hc_scale, const float* hc_base,
+    const void* norm_w, void* d_out, void* d_xpre,
+    int B, int dim, int hc_mult, float norm_eps, float hc_eps, cudaStream_t stream);
+void v4_dspark_confidence(
+    const void* d_xpre, const void* d_w, const void* d_markov_w1, const int32_t* d_tok_prev,
+    float* d_conf, int rows, int dim, int rank, cudaStream_t stream);
+
 // Store mean_{c=0..3}(h[b,c,d]) into main_hidden[b, slot*dim .. (slot+1)*dim] (for DSpark target layers)
 void v4_hc_mean_store(
     const void* d_h, void* d_main_hidden,

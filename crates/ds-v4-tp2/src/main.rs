@@ -252,6 +252,15 @@ fn run_batch_dspark(eng: &mut Engine, prompts: &[Vec<i32>], max_new: usize, draf
                     break;
                 }
             }
+            if eng.conf_stats {
+                let lc = eng.last_conf.borrow();
+                if lc.len() >= (s + 1) * blk {
+                    let reached = (acc_d + 1).min(blk);
+                    for j in 0..reached {
+                        eprintln!("CONF conc={} s={} j={} c={:.4} acc={}", conc, s, j, lc[s * blk + j], (j < acc_d) as u8);
+                    }
+                }
+            }
             let n_valid = acc_d + 1;
             if acc_d == blk { gens[s].push(verified[base + blk]); total_emitted += 1; }
             for j in 0..n_valid {
