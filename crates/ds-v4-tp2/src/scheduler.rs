@@ -16,6 +16,52 @@ const OP_SHUTDOWN: u32 = 99;
 
 const PREFILL_CHUNK_SIZE: usize = 3840;
 
+const PREFIX_BLOCK_TOKENS: usize = 256;
+const PREFIX_RING_CAP: usize = 4096;
+
+/// Non-reversible prefix telemetry: FNV-1a 64 over each full 256-token block.
+/// Returns the cumulative hash after each full block (exact prefix identity).
+fn prefix_block_hashes(ids: &[i32]) -> Vec<u64> {
+    let mut out = Vec::with_capacity(ids.len() / PREFIX_BLOCK_TOKENS);
+    let mut h: u64 = 0xcbf29ce484222325;
+    for blk in ids.chunks_exact(PREFIX_BLOCK_TOKENS) {
+        for &t in blk {
+            for b in t.to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        out.push(h);
+    }
+    out
+}
+
+struct PrefixRing {
+    order: VecDeque<u64>,
+    set: std::collections::HashSet<u64>,
+}
+
+impl PrefixRing {
+    fn new() -> Self {
+        Self { order: VecDeque::new(), set: std::collections::HashSet::new() }
+    }
+    /// Count leading blocks already seen, then remember all of them.
+    fn observe(&mut self, hashes: &[u64]) -> usize {
+        let hit = hashes.iter().take_while(|h| self.set.contains(h)).count();
+        for &h in hashes {
+            if self.set.insert(h) {
+                self.order.push_back(h);
+                if self.order.len() > PREFIX_RING_CAP {
+                    if let Some(old) = self.order.pop_front() {
+                        self.set.remove(&old);
+                    }
+                }
+            }
+        }
+        hit
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SamplingParams {
     pub temperature: f32,
@@ -374,6 +420,7 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
     let mut req_counter = 1u64;
 
     eprintln!("[scheduler] rank 0 ready (max_seqs={max_slots}, max_seq_len={max_seq_len})");
+    let mut prefix_ring = PrefixRing::new();
 
     loop {
         let any_active = slots.iter().any(|s| s.is_some());
@@ -403,6 +450,15 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
                                 req.prompt_ids.len(), max_seq_len
                             )));
                             continue;
+                        }
+                        if req.prompt_ids.len() >= PREFIX_BLOCK_TOKENS {
+                            let hs = prefix_block_hashes(&req.prompt_ids);
+                            let hit = prefix_ring.observe(&hs);
+                            let first: Vec<String> = hs.iter().take(4).map(|h| format!("{h:016x}")).collect();
+                            eprintln!(
+                                "[prefix] slot={sid} pt={} blocks={} prefix_hit_blocks={hit} h={}",
+                                req.prompt_ids.len(), hs.len(), first.join(",")
+                            );
                         }
                         send_hdr(eng, OP_RESET_SEQ, sid as u32, 0, 0).expect("ctrl send reset");
                         eng.reset_seq_cache(sid).expect("reset_seq_cache");
