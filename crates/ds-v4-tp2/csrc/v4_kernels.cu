@@ -3873,6 +3873,12 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
     }
 }
 
+static int moe_prefill_mt() {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("DSV4_MOE_PF_MT"); v = e ? atoi(e) : 4; }
+    return v;
+}
+
 extern "C" void v4_moe_fp4_w13_swiglu(
     const void* d_x_fp16,
     const uint8_t* w1_base, const uint8_t* s1_base,
@@ -3896,6 +3902,26 @@ extern "C" void v4_moe_fp4_w13_swiglu(
         int max_u = (total_slots < 256) ? total_slots : 256;
         if (B >= 32 && (inter_local % 64 == 0) && (dim % 128 == 0)) {
             dim3 grid(inter_local / 64, max_u);
+            int pmt = (B >= 512) ? moe_prefill_mt() : 4;
+            if (pmt >= 16) {
+            moe_fp4_w1_or_w3_mma_kernel<16, false><<<grid, 128, 0, stream>>>(
+                (const __half*)d_x_fp16, w1_base, s1_base, d_top_weights,
+                g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
+                g_moe_w1_tmp, (__half*)d_inter_fp16, topk, inter_local, dim, swiglu_limit);
+            moe_fp4_w1_or_w3_mma_kernel<16, true><<<grid, 128, 0, stream>>>(
+                (const __half*)d_x_fp16, w3_base, s3_base, d_top_weights,
+                g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
+                g_moe_w1_tmp, (__half*)d_inter_fp16, topk, inter_local, dim, swiglu_limit);
+            } else if (pmt >= 8) {
+            moe_fp4_w1_or_w3_mma_kernel<8, false><<<grid, 128, 0, stream>>>(
+                (const __half*)d_x_fp16, w1_base, s1_base, d_top_weights,
+                g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
+                g_moe_w1_tmp, (__half*)d_inter_fp16, topk, inter_local, dim, swiglu_limit);
+            moe_fp4_w1_or_w3_mma_kernel<8, true><<<grid, 128, 0, stream>>>(
+                (const __half*)d_x_fp16, w3_base, s3_base, d_top_weights,
+                g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
+                g_moe_w1_tmp, (__half*)d_inter_fp16, topk, inter_local, dim, swiglu_limit);
+            } else {
             moe_fp4_w1_or_w3_mma_kernel<4, false><<<grid, 128, 0, stream>>>(
                 (const __half*)d_x_fp16, w1_base, s1_base, d_top_weights,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
@@ -3904,6 +3930,7 @@ extern "C" void v4_moe_fp4_w13_swiglu(
                 (const __half*)d_x_fp16, w3_base, s3_base, d_top_weights,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
                 g_moe_w1_tmp, (__half*)d_inter_fp16, topk, inter_local, dim, swiglu_limit);
+            }
         } else {
             dim3 grid((inter_local + warps_per_blk - 1) / warps_per_blk, max_u);
             moe_fp4_w13_swiglu_dedup_kernel<<<grid, warps_per_blk * 32, 0, stream>>>(
@@ -4108,10 +4135,23 @@ extern "C" void v4_moe_fp4_w2_add(
         int max_u = (total_slots < 256) ? total_slots : 256;
         if (B >= 32 && (dim % 64 == 0) && (inter_local % 128 == 0)) {
             dim3 grid(dim / 64, max_u);
+            int pmt = (B >= 512) ? moe_prefill_mt() : 4;
+            if (pmt >= 16) {
+            moe_fp4_w2_mma_kernel<16><<<grid, 128, 0, stream>>>(
+                (const __half*)d_inter_fp16, w2_base, s2_base,
+                g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
+                g_moe_w2_fp32, topk, dim, inter_local);
+            } else if (pmt >= 8) {
+            moe_fp4_w2_mma_kernel<8><<<grid, 128, 0, stream>>>(
+                (const __half*)d_inter_fp16, w2_base, s2_base,
+                g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
+                g_moe_w2_fp32, topk, dim, inter_local);
+            } else {
             moe_fp4_w2_mma_kernel<4><<<grid, 128, 0, stream>>>(
                 (const __half*)d_inter_fp16, w2_base, s2_base,
                 g_moe_unique_eids, g_moe_exp_off, g_moe_sorted_slot, g_moe_num_unique,
                 g_moe_w2_fp32, topk, dim, inter_local);
+            }
         } else {
             // 4 warps/block x 2 rows/warp = 8 rows/block!
             dim3 grid((dim + 7) / 8, max_u);
