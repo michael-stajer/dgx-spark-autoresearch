@@ -3903,7 +3903,7 @@ __global__ void __launch_bounds__(128, 6) moe_fp4_w13_swiglu_dedup_kernel(
 
 static int moe_prefill_mt() {
     static int v = -1;
-    if (v < 0) { const char* e = getenv("DSV4_MOE_PF_MT"); v = e ? atoi(e) : 4; }
+    if (v < 0) { const char* e = getenv("DSV4_MOE_PF_MT"); v = e ? atoi(e) : 8; }
     return v;
 }
 
