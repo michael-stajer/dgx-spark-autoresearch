@@ -3240,6 +3240,14 @@ __device__ __forceinline__ uint32_t cvt_fp4x2_to_h2_u32(uint32_t byte_val) {
     return out;
 }
 
+
+__device__ __forceinline__ void cpa16(void* smem, const void* gptr, int src_size) {
+    uint32_t sa = (uint32_t)__cvta_generic_to_shared(smem);
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" :: "r"(sa), "l"(gptr), "r"(src_size));
+}
+__device__ __forceinline__ void cpa_commit() { asm volatile("cp.async.commit_group;\n" ::); }
+__device__ __forceinline__ void cpa_wait0() { asm volatile("cp.async.wait_group 0;\n" ::); }
+
 // Split L2-friendly FP4->FP16 MMA (MT=4 -> 32 tokens/pass, only 1 matrix = 2.23 MB in L2 -> ZERO L2 thrashing!)
 // Pass 1 (IS_W3=false): stores W1 result to w1_buf. Pass 2 (IS_W3=true): reads w1_buf, computes SwiGLU*rw -> inter_out!
 template <int MT, bool IS_W3>
@@ -3273,7 +3281,7 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w1_or_w3_mma_kernel(
     int count   = s_end - s_start;
 
     constexpr int CHUNK = MT * 8;
-    __shared__ __half sm_x[CHUNK][136];
+    __shared__ __half sm_x[2][CHUNK][136];
     __shared__ int32_t sm_slots[CHUNK];
     __shared__ int32_t sm_toks[CHUNK];
     __shared__ float   sm_rw[CHUNK];
@@ -3310,8 +3318,18 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w1_or_w3_mma_kernel(
         // H16: weights for K-group kg are already in registers; issue kg+1 before staging X.
         uint4 w0_v = __ldg(w_r0 + t), w1_v = __ldg(w_r1 + t);
         uint32_t s0_raw = __ldg(s_r0 + t), s1_raw = __ldg(s_r1 + t);
+        constexpr int XI = CHUNK / 8;
+        const __half* xp[XI]; bool xok[XI];
+        #pragma unroll
+        for (int i = 0; i < XI; ++i) {
+            int xm = (threadIdx.x >> 4) + i * 8;
+            xok[i] = xm < m_cnt;
+            xp[i] = X_fp16 + (size_t)sm_toks[xm] * dim + ((threadIdx.x & 15) << 3);
+            cpa16(&sm_x[0][xm][(threadIdx.x & 15) << 3], xp[i], xok[i] ? 16 : 0);
+        }
+        cpa_commit();
         for (int kg = 0; kg < n_groups; ++kg) {
-            int k_base = kg << 7;
+            int k_base = kg << 7; (void)k_base;
             uint4 nw0_v = w0_v, nw1_v = w1_v;
             uint32_t ns0_raw = s0_raw, ns1_raw = s1_raw;
             if (kg + 1 < n_groups) {
@@ -3319,14 +3337,15 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w1_or_w3_mma_kernel(
                 nw0_v = __ldg(w_r0 + nb); nw1_v = __ldg(w_r1 + nb);
                 ns0_raw = __ldg(s_r0 + nb); ns1_raw = __ldg(s_r1 + nb);
             }
-            for (int idx = threadIdx.x; idx < CHUNK * 16; idx += 128) {
-                int xm = idx >> 4;
-                int xv = idx & 15;
-                uint4 val = (xm < m_cnt) ? __ldg(reinterpret_cast<const uint4*>(X_fp16 + (size_t)sm_toks[xm] * dim + k_base + (xv << 3)))
-                                         : make_uint4(0, 0, 0, 0);
-                *reinterpret_cast<uint4*>(&sm_x[xm][xv << 3]) = val;
-            }
+            cpa_wait0();
             __syncthreads();
+            const int cur = kg & 1;
+            if (kg + 1 < n_groups) {
+                #pragma unroll
+                for (int i = 0; i < XI; ++i)
+                    cpa16(&sm_x[cur ^ 1][(threadIdx.x >> 4) + i * 8][(threadIdx.x & 15) << 3], xp[i] + ((kg + 1) << 7), xok[i] ? 16 : 0);
+                cpa_commit();
+            }
 
             #pragma unroll
             for (int blk = 0; blk < 4; ++blk) {
@@ -3344,16 +3363,16 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w1_or_w3_mma_kernel(
                 uint32_t a0=cvt_fp4x2_to_h2_u32(w0x>>sh), a1=cvt_fp4x2_to_h2_u32(w1x>>sh), a2=cvt_fp4x2_to_h2_u32(w0y>>sh), a3=cvt_fp4x2_to_h2_u32(w1y>>sh);
                 #pragma unroll
                 for (int mt = 0; mt < MT; ++mt) {
-                    uint32_t b0=*reinterpret_cast<const uint32_t*>(&sm_x[mt*8+g][blk*32+t*2]);
-                    uint32_t b1=*reinterpret_cast<const uint32_t*>(&sm_x[mt*8+g][blk*32+8+t*2]);
+                    uint32_t b0=*reinterpret_cast<const uint32_t*>(&sm_x[cur][mt*8+g][blk*32+t*2]);
+                    uint32_t b1=*reinterpret_cast<const uint32_t*>(&sm_x[cur][mt*8+g][blk*32+8+t*2]);
                     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};\n"
                         :"+f"(cblk[mt][0]),"+f"(cblk[mt][1]),"+f"(cblk[mt][2]),"+f"(cblk[mt][3]):"r"(a0),"r"(a1),"r"(a2),"r"(a3),"r"(b0),"r"(b1));
                 }
                 a0=cvt_fp4x2_to_h2_u32(w0z>>sh); a1=cvt_fp4x2_to_h2_u32(w1z>>sh); a2=cvt_fp4x2_to_h2_u32(w0w>>sh); a3=cvt_fp4x2_to_h2_u32(w1w>>sh);
                 #pragma unroll
                 for (int mt = 0; mt < MT; ++mt) {
-                    uint32_t b0=*reinterpret_cast<const uint32_t*>(&sm_x[mt*8+g][blk*32+16+t*2]);
-                    uint32_t b1=*reinterpret_cast<const uint32_t*>(&sm_x[mt*8+g][blk*32+24+t*2]);
+                    uint32_t b0=*reinterpret_cast<const uint32_t*>(&sm_x[cur][mt*8+g][blk*32+16+t*2]);
+                    uint32_t b1=*reinterpret_cast<const uint32_t*>(&sm_x[cur][mt*8+g][blk*32+24+t*2]);
                     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};\n"
                         :"+f"(cblk[mt][0]),"+f"(cblk[mt][1]),"+f"(cblk[mt][2]),"+f"(cblk[mt][3]):"r"(a0),"r"(a1),"r"(a2),"r"(a3),"r"(b0),"r"(b1));
                 }
@@ -3363,7 +3382,6 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w1_or_w3_mma_kernel(
                     acc[mt][2]=fmaf(cblk[mt][2],sc1,acc[mt][2]); acc[mt][3]=fmaf(cblk[mt][3],sc1,acc[mt][3]);
                 }
             }
-            __syncthreads();
             w0_v = nw0_v; w1_v = nw1_v; s0_raw = ns0_raw; s1_raw = ns1_raw;
         }
 
@@ -3426,7 +3444,7 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
     int count   = s_end - s_start;
 
     constexpr int CHUNK = MT * 8;
-    __shared__ __half sm_x[CHUNK][136];
+    __shared__ __half sm_x[2][CHUNK][136];
     __shared__ int32_t sm_slots[CHUNK];
     __shared__ int32_t sm_toks[CHUNK];
 
@@ -3460,8 +3478,18 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
         // H16: weights for K-group kg are already in registers; issue kg+1 before staging X.
         uint4 w0_v = __ldg(w2_r0 + t), w1_v = __ldg(w2_r1 + t);
         uint32_t s0_raw = __ldg(s2_r0 + t), s1_raw = __ldg(s2_r1 + t);
+        constexpr int XI = CHUNK / 8;
+        const __half* xp[XI]; bool xok[XI];
+        #pragma unroll
+        for (int i = 0; i < XI; ++i) {
+            int xm = (threadIdx.x >> 4) + i * 8;
+            xok[i] = xm < m_cnt;
+            xp[i] = inter_fp16 + (size_t)sm_slots[xm] * inter_local + ((threadIdx.x & 15) << 3);
+            cpa16(&sm_x[0][xm][(threadIdx.x & 15) << 3], xp[i], xok[i] ? 16 : 0);
+        }
+        cpa_commit();
         for (int kg = 0; kg < n_groups; ++kg) {
-            int k_base = kg << 7;
+            int k_base = kg << 7; (void)k_base;
             uint4 nw0_v = w0_v, nw1_v = w1_v;
             uint32_t ns0_raw = s0_raw, ns1_raw = s1_raw;
             if (kg + 1 < n_groups) {
@@ -3469,14 +3497,15 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
                 nw0_v = __ldg(w2_r0 + nb); nw1_v = __ldg(w2_r1 + nb);
                 ns0_raw = __ldg(s2_r0 + nb); ns1_raw = __ldg(s2_r1 + nb);
             }
-            for (int idx = threadIdx.x; idx < CHUNK * 16; idx += 128) {
-                int xm = idx >> 4;
-                int xv = idx & 15;
-                uint4 val = (xm < m_cnt) ? __ldg(reinterpret_cast<const uint4*>(inter_fp16 + (size_t)sm_slots[xm] * inter_local + k_base + (xv << 3)))
-                                         : make_uint4(0, 0, 0, 0);
-                *reinterpret_cast<uint4*>(&sm_x[xm][xv << 3]) = val;
-            }
+            cpa_wait0();
             __syncthreads();
+            const int cur = kg & 1;
+            if (kg + 1 < n_groups) {
+                #pragma unroll
+                for (int i = 0; i < XI; ++i)
+                    cpa16(&sm_x[cur ^ 1][(threadIdx.x >> 4) + i * 8][(threadIdx.x & 15) << 3], xp[i] + ((kg + 1) << 7), xok[i] ? 16 : 0);
+                cpa_commit();
+            }
 
             #pragma unroll
             for (int blk = 0; blk < 4; ++blk) {
@@ -3494,16 +3523,16 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
                 uint32_t a0=cvt_fp4x2_to_h2_u32(w0x>>sh), a1=cvt_fp4x2_to_h2_u32(w1x>>sh), a2=cvt_fp4x2_to_h2_u32(w0y>>sh), a3=cvt_fp4x2_to_h2_u32(w1y>>sh);
                 #pragma unroll
                 for (int mt = 0; mt < MT; ++mt) {
-                    uint32_t b0=*reinterpret_cast<const uint32_t*>(&sm_x[mt*8+g][blk*32+t*2]);
-                    uint32_t b1=*reinterpret_cast<const uint32_t*>(&sm_x[mt*8+g][blk*32+8+t*2]);
+                    uint32_t b0=*reinterpret_cast<const uint32_t*>(&sm_x[cur][mt*8+g][blk*32+t*2]);
+                    uint32_t b1=*reinterpret_cast<const uint32_t*>(&sm_x[cur][mt*8+g][blk*32+8+t*2]);
                     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};\n"
                         :"+f"(cblk[mt][0]),"+f"(cblk[mt][1]),"+f"(cblk[mt][2]),"+f"(cblk[mt][3]):"r"(a0),"r"(a1),"r"(a2),"r"(a3),"r"(b0),"r"(b1));
                 }
                 a0=cvt_fp4x2_to_h2_u32(w0z>>sh); a1=cvt_fp4x2_to_h2_u32(w1z>>sh); a2=cvt_fp4x2_to_h2_u32(w0w>>sh); a3=cvt_fp4x2_to_h2_u32(w1w>>sh);
                 #pragma unroll
                 for (int mt = 0; mt < MT; ++mt) {
-                    uint32_t b0=*reinterpret_cast<const uint32_t*>(&sm_x[mt*8+g][blk*32+16+t*2]);
-                    uint32_t b1=*reinterpret_cast<const uint32_t*>(&sm_x[mt*8+g][blk*32+24+t*2]);
+                    uint32_t b0=*reinterpret_cast<const uint32_t*>(&sm_x[cur][mt*8+g][blk*32+16+t*2]);
+                    uint32_t b1=*reinterpret_cast<const uint32_t*>(&sm_x[cur][mt*8+g][blk*32+24+t*2]);
                     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};\n"
                         :"+f"(cblk[mt][0]),"+f"(cblk[mt][1]),"+f"(cblk[mt][2]),"+f"(cblk[mt][3]):"r"(a0),"r"(a1),"r"(a2),"r"(a3),"r"(b0),"r"(b1));
                 }
@@ -3513,7 +3542,6 @@ __global__ void __launch_bounds__(128, 3) moe_fp4_w2_mma_kernel(
                     acc[mt][2]=fmaf(cblk[mt][2],sc1,acc[mt][2]); acc[mt][3]=fmaf(cblk[mt][3],sc1,acc[mt][3]);
                 }
             }
-            __syncthreads();
             w0_v = nw0_v; w1_v = nw1_v; s0_raw = ns0_raw; s1_raw = ns1_raw;
         }
 
