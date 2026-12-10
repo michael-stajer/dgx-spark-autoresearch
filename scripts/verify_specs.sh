@@ -113,4 +113,6 @@ check_expected_fail "RtxSidecarMuxBrokenOom"         specs/RtxSidecarMuxBrokenOo
 check_expected_fail "RtxSidecarMuxBrokenKillBusy"    specs/RtxSidecarMuxBrokenKillBusy.cfg      specs/RtxSidecarMux.tla       12 invariant
 check_expected_fail "RtxSidecarMuxBrokenGpuMix"      specs/RtxSidecarMuxBrokenGpuMix.cfg        specs/RtxSidecarMux.tla       12 invariant
 
-echo "=== All 21 specs (14 modules + 7 liveness) + 24 mutation checks verified ==="
+check_pass "RoceMailbox (safety/live)" specs/RoceMailbox.cfg specs/RoceMailbox.tla 1
+check_expected_fail "RoceMailboxBrokenOverwrite" specs/RoceMailboxBroken.cfg specs/RoceMailbox.tla 12 invariant
+echo "=== All registered specs and mutation checks verified ==="
