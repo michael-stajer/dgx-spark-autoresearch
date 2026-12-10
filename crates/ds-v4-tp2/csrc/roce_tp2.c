@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 #define ROCE_BUF_BYTES (64ULL * 1024 * 1024)
-#define ROCE_SMALL_OFFSET (ROCE_BUF_BYTES - 65536ULL)
+#define ROCE_SMALL_OFFSET (ROCE_BUF_BYTES - 2 * 65536ULL)
 #define ROCE_RECV_DEPTH 32
 
 typedef struct {
@@ -40,6 +40,7 @@ struct RoceCtx {
     uint32_t remote_rkey;
     uint64_t remote_vaddr;
     uint32_t seq;
+    uint32_t recv_seq;
 };
 
 static int find_roce_v2_ipv4_gid(struct ibv_context* ctx, const char* dev_name, int port) {
@@ -320,7 +321,8 @@ static int exchange_at_offset(RoceCtx* ctx, size_t offset, size_t bytes, int use
     swr.num_sge = 1;
     swr.opcode = IBV_WR_RDMA_WRITE_WITH_IMM;
     swr.send_flags = IBV_SEND_SIGNALED | (use_inline && bytes <= 128 ? IBV_SEND_INLINE : 0);
-    swr.imm_data = htonl(ctx->seq++);
+    const uint32_t sequence = ctx->seq++;
+    swr.imm_data = htonl(sequence);
     swr.wr.rdma.remote_addr = ctx->remote_vaddr + offset;
     swr.wr.rdma.rkey = ctx->remote_rkey;
 
@@ -330,7 +332,7 @@ static int exchange_at_offset(RoceCtx* ctx, size_t offset, size_t bytes, int use
     }
 
     int got_send = 0;
-    int got_recv = 0;
+    int got_recv = (int32_t)(ctx->recv_seq - sequence) >= 0;
     struct ibv_wc wcs[8];
     while (!got_send || !got_recv) {
         int n = ibv_poll_cq(ctx->cq, 8, wcs);
@@ -344,7 +346,13 @@ static int exchange_at_offset(RoceCtx* ctx, size_t offset, size_t bytes, int use
             if (wcs[i].wr_id == 1) {
                 got_send = 1;
             } else if (wcs[i].wr_id == 2) {
-                got_recv = 1;
+                if (!(wcs[i].wc_flags & IBV_WC_WITH_IMM) ||
+                    ntohl(wcs[i].imm_data) != ctx->recv_seq + 1) {
+                    fprintf(stderr, "[roce] receive completion sequence mismatch\n");
+                    return -1;
+                }
+                ctx->recv_seq = ntohl(wcs[i].imm_data);
+                got_recv = (int32_t)(ctx->recv_seq - sequence) >= 0;
                 post_one_recv(ctx->qp);
             }
         }
@@ -353,15 +361,22 @@ static int exchange_at_offset(RoceCtx* ctx, size_t offset, size_t bytes, int use
 }
 
 int roce_exchange_bytes(RoceCtx* ctx, size_t bytes) {
-    return exchange_at_offset(ctx, 0, bytes, 0);
+    if (bytes > ROCE_SMALL_OFFSET) return -1;
+    // The caller synchronized the stream after consuming the previous payload.
+    // Wait for the peer to consume it too before reusing its receive mailbox.
+    int rc = roce_barrier(ctx);
+    return rc == 0 ? exchange_at_offset(ctx, 0, bytes, 0) : rc;
 }
 
 int roce_exchange_small(RoceCtx* ctx, const void* tx_src, void* rx_dst, size_t bytes) {
     if (bytes > 65536) return -1;
-    memcpy((char*)ctx->h_tx + ROCE_SMALL_OFFSET, tx_src, bytes);
-    int rc = exchange_at_offset(ctx, ROCE_SMALL_OFFSET, bytes, 1);
+    // A peer can enter one subsequent exchange while our send CQE is pending.
+    // Alternate small mailboxes so that advance cannot overwrite this result.
+    size_t offset = ROCE_SMALL_OFFSET + (ctx->seq & 1U) * 65536ULL;
+    memcpy((char*)ctx->h_tx + offset, tx_src, bytes);
+    int rc = exchange_at_offset(ctx, offset, bytes, 1);
     if (rc == 0) {
-        memcpy(rx_dst, (char*)ctx->h_rx + ROCE_SMALL_OFFSET, bytes);
+        memcpy(rx_dst, (char*)ctx->h_rx + offset, bytes);
     }
     return rc;
 }
