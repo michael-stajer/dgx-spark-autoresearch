@@ -334,9 +334,13 @@ pub fn run_rank1_worker(eng: &Engine) -> Result<(), String> {
                 let need_mtp = (b & 1) != 0;
                 let is_last = (b & 2) != 0;
                 let want_topk = (b & 4) != 0;
+                let snap_save = (b & 8) != 0;
+                let snap_restore = (b & 16) != 0;
                 let seq_id = c as i32;
                 let toks = recv_i32s(eng, n)?;
                 let pos = recv_i32s(eng, n)?;
+                if snap_restore { eng.prefix_snap_restore(seq_id as usize, pos[0] as usize)?; }
+                if snap_save { eng.prefix_snap_save(seq_id as usize, pos[0] as usize)?; }
                 let inv_t = if want_topk { recv_f32s(eng, 1)? } else { Vec::new() };
                 let sids = vec![seq_id; n];
                 let logits_mode = if is_last { 1u8 } else { 0u8 };
@@ -400,6 +404,8 @@ struct ActiveSlot {
     seq_id: usize,
     prompt_ids: Vec<i32>,
     prefill_pos: usize,
+    resumed_from: usize,
+    restore_pending: bool,
     prefill_done: bool,
     cur_tok: i32,
     main_last_pos: i32,
@@ -413,6 +419,36 @@ struct ActiveSlot {
     cancel: Arc<AtomicBool>,
 }
 
+struct SnapMeta {
+    pos: usize,
+    ids: Vec<i32>,
+}
+
+/// Pick the free slot for a request. A slot whose snapshot matches the prompt wins (longest first).
+/// Otherwise take the slot with the smallest snapshot, so long snapshots survive.
+fn choose_slot(free: &[usize], metas: &[Option<SnapMeta>], ids: &[i32], reuse: bool) -> (usize, usize) {
+    let mut best_hit: Option<(usize, usize)> = None;
+    if reuse {
+        for &sid in free {
+            if let Some(m) = &metas[sid] {
+                if m.pos > 0 && ids.len() >= m.pos + 128 && ids[..m.pos] == m.ids[..] {
+                    if best_hit.map_or(true, |(_, p)| m.pos > p) {
+                        best_hit = Some((sid, m.pos));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(h) = best_hit { return h; }
+    let mut pick = free[0];
+    let mut pick_len = metas[pick].as_ref().map_or(0, |m| m.pos);
+    for &sid in &free[1..] {
+        let l = metas[sid].as_ref().map_or(0, |m| m.pos);
+        if l < pick_len { pick = sid; pick_len = l; }
+    }
+    (pick, 0)
+}
+
 pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i32) {
     let max_slots = eng.max_seqs;
     let max_seq_len = eng.max_seq_len;
@@ -421,6 +457,9 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
 
     eprintln!("[scheduler] rank 0 ready (max_seqs={max_slots}, max_seq_len={max_seq_len})");
     let mut prefix_ring = PrefixRing::new();
+    let reuse_enabled = std::env::var("DSV4_PREFIX_REUSE").map(|v| v != "0").unwrap_or(true);
+    let mut snap_meta: Vec<Option<SnapMeta>> = (0..max_slots).map(|_| None).collect();
+    eprintln!("[scheduler] prefix reuse: {}", if reuse_enabled { "on" } else { "off" });
 
     loop {
         let any_active = slots.iter().any(|s| s.is_some());
@@ -438,52 +477,56 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
 
         {
             let mut q = handle.queue.lock().unwrap();
-            for sid in 0..max_slots {
-                if slots[sid].is_none() {
-                    if let Some(req) = q.pop_front() {
-                        if req.cancel.load(Ordering::Relaxed) {
-                            continue;
-                        }
-                        if req.prompt_ids.is_empty() || req.prompt_ids.len() >= max_seq_len.saturating_sub(16) {
-                            let _ = req.tx.send(TokenMsg::Error(format!(
-                                "prompt length {} exceeds max_model_len {}",
-                                req.prompt_ids.len(), max_seq_len
-                            )));
-                            continue;
-                        }
-                        if req.prompt_ids.len() >= PREFIX_BLOCK_TOKENS {
-                            let hs = prefix_block_hashes(&req.prompt_ids);
-                            let hit = prefix_ring.observe(&hs);
-                            let first: Vec<String> = hs.iter().take(4).map(|h| format!("{h:016x}")).collect();
-                            eprintln!(
-                                "[prefix] slot={sid} pt={} blocks={} prefix_hit_blocks={hit} h={}",
-                                req.prompt_ids.len(), hs.len(), first.join(",")
-                            );
-                        }
-                        send_hdr(eng, OP_RESET_SEQ, sid as u32, 0, 0).expect("ctrl send reset");
-                        eng.reset_seq_cache(sid).expect("reset_seq_cache");
-                        let salt = req_counter;
-                        req_counter += 1;
-                        let rng = Rng64::new(req.params.seed, salt);
-                        handle.metrics.prompt_tokens_total.fetch_add(req.prompt_ids.len() as u64, Ordering::Relaxed);
-                        slots[sid] = Some(ActiveSlot {
-                            seq_id: sid,
-                            prompt_ids: req.prompt_ids,
-                            prefill_pos: 0,
-                            prefill_done: false,
-                            cur_tok: 0,
-                            main_last_pos: 0,
-                            generated: 0,
-                            steps: 0,
-                            t_start: Instant::now(),
-                            t_prefill_done: None,
-                            params: req.params,
-                            rng,
-                            tx: req.tx,
-                            cancel: req.cancel,
-                        });
-                    }
+            loop {
+                let free: Vec<usize> = (0..max_slots).filter(|&s2| slots[s2].is_none()).collect();
+                if free.is_empty() { break; }
+                let req = match q.pop_front() { Some(r) => r, None => break };
+                if req.cancel.load(Ordering::Relaxed) {
+                    continue;
                 }
+                if req.prompt_ids.is_empty() || req.prompt_ids.len() >= max_seq_len.saturating_sub(16) {
+                    let _ = req.tx.send(TokenMsg::Error(format!(
+                        "prompt length {} exceeds max_model_len {}",
+                        req.prompt_ids.len(), max_seq_len
+                    )));
+                    continue;
+                }
+                let (sid, reuse_r) = choose_slot(&free, &snap_meta, &req.prompt_ids, reuse_enabled);
+                if req.prompt_ids.len() >= PREFIX_BLOCK_TOKENS {
+                    let hs = prefix_block_hashes(&req.prompt_ids);
+                    let hit = prefix_ring.observe(&hs);
+                    let first: Vec<String> = hs.iter().take(4).map(|h| format!("{h:016x}")).collect();
+                    eprintln!(
+                        "[prefix] slot={sid} pt={} blocks={} prefix_hit_blocks={hit} reused={reuse_r} h={}",
+                        req.prompt_ids.len(), hs.len(), first.join(",")
+                    );
+                }
+                if reuse_r == 0 {
+                    send_hdr(eng, OP_RESET_SEQ, sid as u32, 0, 0).expect("ctrl send reset");
+                    eng.reset_seq_cache(sid).expect("reset_seq_cache");
+                }
+                let salt = req_counter;
+                req_counter += 1;
+                let rng = Rng64::new(req.params.seed, salt);
+                handle.metrics.prompt_tokens_total.fetch_add(req.prompt_ids.len() as u64, Ordering::Relaxed);
+                slots[sid] = Some(ActiveSlot {
+                    seq_id: sid,
+                    prompt_ids: req.prompt_ids,
+                    prefill_pos: reuse_r,
+                    resumed_from: reuse_r,
+                    restore_pending: reuse_r > 0,
+                    prefill_done: false,
+                    cur_tok: 0,
+                    main_last_pos: 0,
+                    generated: 0,
+                    steps: 0,
+                    t_start: Instant::now(),
+                    t_prefill_done: None,
+                    params: req.params,
+                    rng,
+                    tx: req.tx,
+                    cancel: req.cancel,
+                });
             }
             handle.metrics.num_waiting.store(q.len(), Ordering::Relaxed);
         }
@@ -512,7 +555,11 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
                     let is_last = end == total;
                     let need_mtp = end + eng.cfg.sliding_window > total;
                     let want_topk = is_last && st.params.temperature > 0.01;
-                    let flags = (need_mtp as u32) | ((is_last as u32) << 1) | ((want_topk as u32) << 2);
+                    let snap_restore = st.restore_pending;
+                    let snap_save = reuse_enabled && start > 0 && start % PREFILL_CHUNK_SIZE == 0
+                        && !(st.resumed_from > 0 && start == st.resumed_from);
+                    let flags = (need_mtp as u32) | ((is_last as u32) << 1) | ((want_topk as u32) << 2)
+                        | ((snap_save as u32) << 3) | ((snap_restore as u32) << 4);
                     let inv_t = if st.params.temperature > 0.01 { 1.0f32 / st.params.temperature } else { 1.0f32 };
 
                     send_hdr(eng, OP_PREFILL_CHUNK, chunk.len() as u32, flags, st.seq_id as u32).expect("ctrl prefill");
@@ -520,6 +567,14 @@ pub fn run_rank0_scheduler(eng: &Engine, handle: Arc<SchedulerHandle>, eos_id: i
                     send_i32s(eng, &pos).expect("ctrl prefill pos");
                     if want_topk { send_f32s(eng, &[inv_t]).expect("ctrl prefill inv_t"); }
 
+                    if snap_restore {
+                        eng.prefix_snap_restore(st.seq_id, start).expect("prefix restore");
+                        st.restore_pending = false;
+                    }
+                    if snap_save {
+                        eng.prefix_snap_save(st.seq_id, start).expect("prefix save");
+                        snap_meta[sid] = Some(SnapMeta { pos: start, ids: st.prompt_ids[..start].to_vec() });
+                    }
                     let logits_mode = if is_last { 1u8 } else { 0u8 };
                     let preds = eng.forward_main_ex(chunk, &pos, &sids, &pos, need_mtp, false, logits_mode);
                     if need_mtp {

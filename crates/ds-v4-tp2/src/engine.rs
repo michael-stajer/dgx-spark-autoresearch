@@ -47,7 +47,21 @@ pub struct IdxLayerCache {
     pub stride: usize,
 }
 
+/// R4-1: per-slot copy of the state a cold prefill has at a chunk boundary
+/// (compressor and indexer states plus the last `sliding_window` ring rows of each layer).
+pub struct LayerSnap {
+    pub kv: Option<DevBuf>,
+    pub sc: Option<DevBuf>,
+    pub ikv: Option<DevBuf>,
+    pub isc: Option<DevBuf>,
+    pub ring: DevBuf,
+}
+pub struct SlotSnap {
+    pub layers: Vec<LayerSnap>,
+}
+
 pub struct Engine {
+    pub prefix_snaps: RefCell<Vec<Option<SlotSnap>>>,
     pub cfg: ModelConfig,
     pub weights: ModelWeights,
     pub roce: RoceCtx,
@@ -347,6 +361,7 @@ impl Engine {
             d_snap_srcs,
             d_snap_bytes,
             n_snap_bufs,
+            prefix_snaps: RefCell::new((0..max_seqs).map(|_| None).collect()),
             graphs: RefCell::new(HashMap::new()),
             mtp_graphs: RefCell::new(HashMap::new()),
             rollback_graphs: RefCell::new(HashMap::new()),
@@ -486,6 +501,76 @@ impl Engine {
         unsafe { v4_cuda_stream_sync(self.stream) };
         Ok(())
     }
+
+    /// R4-1: copy slot state to (save) or from (restore) its prefix snapshot. `r` is the chunk
+    /// start position (a multiple of 3840). Stream ordered, no sync.
+    fn prefix_snap_copy(&self, seq_id: usize, r: usize, save: bool) -> Result<(), String> {
+        assert!(seq_id < self.max_seqs);
+        let n_win = self.cfg.sliding_window;
+        assert!(r >= n_win);
+        let row_bytes = self.cfg.head_dim * 2;
+        let mut snaps = self.prefix_snaps.borrow_mut();
+        if snaps[seq_id].is_none() {
+            if !save {
+                return Err("prefix restore without snapshot".into());
+            }
+            let mut layers = Vec::with_capacity(self.main_kv.len());
+            for kv in &self.main_kv {
+                let per = |b: &Option<DevBuf>| -> Result<Option<DevBuf>, String> {
+                    match b { Some(x) => Ok(Some(DevBuf::alloc(x.bytes / self.max_seqs)?)), None => Ok(None) }
+                };
+                layers.push(LayerSnap {
+                    kv: per(&kv.comp_kv_state)?,
+                    sc: per(&kv.comp_sc_state)?,
+                    ikv: match &kv.idx { Some(ix) => Some(DevBuf::alloc(ix.kv_state.bytes / self.max_seqs)?), None => None },
+                    isc: match &kv.idx { Some(ix) => Some(DevBuf::alloc(ix.sc_state.bytes / self.max_seqs)?), None => None },
+                    ring: DevBuf::alloc(n_win * row_bytes)?,
+                });
+            }
+            snaps[seq_id] = Some(SlotSnap { layers });
+        }
+        let snap = snaps[seq_id].as_ref().unwrap();
+        let cp = |live: *mut c_void, sn: *mut c_void, bytes: usize| unsafe {
+            if save { v4_cuda_memcpy_d2d_async(sn, live as *const c_void, bytes, self.stream); }
+            else { v4_cuda_memcpy_d2d_async(live, sn as *const c_void, bytes, self.stream); }
+        };
+        for (li, kv) in self.main_kv.iter().enumerate() {
+            let ls = &snap.layers[li];
+            if let (Some(st), Some(sn)) = (&kv.comp_kv_state, &ls.kv) {
+                cp(unsafe { (st.ptr as *mut u8).add(seq_id * sn.bytes) } as *mut c_void, sn.ptr, sn.bytes);
+            }
+            if let (Some(st), Some(sn)) = (&kv.comp_sc_state, &ls.sc) {
+                cp(unsafe { (st.ptr as *mut u8).add(seq_id * sn.bytes) } as *mut c_void, sn.ptr, sn.bytes);
+            }
+            if let (Some(ix), Some(sn)) = (&kv.idx, &ls.ikv) {
+                cp(unsafe { (ix.kv_state.ptr as *mut u8).add(seq_id * sn.bytes) } as *mut c_void, sn.ptr, sn.bytes);
+            }
+            if let (Some(ix), Some(sn)) = (&kv.idx, &ls.isc) {
+                cp(unsafe { (ix.sc_state.ptr as *mut u8).add(seq_id * sn.bytes) } as *mut c_void, sn.ptr, sn.bytes);
+            }
+            // Ring rows for positions r-n_win .. r-1, row = pos % win_ring (at most two runs).
+            let first = (r - n_win) % kv.win_ring;
+            let run1 = n_win.min(kv.win_ring - first);
+            let base = kv.kv_cache.ptr as *mut u8;
+            let live1 = unsafe { base.add((seq_id * kv.kv_stride_slots + first) * row_bytes) } as *mut c_void;
+            cp(live1, ls.ring.ptr, run1 * row_bytes);
+            if run1 < n_win {
+                let live2 = unsafe { base.add((seq_id * kv.kv_stride_slots) * row_bytes) } as *mut c_void;
+                cp(live2, unsafe { (ls.ring.ptr as *mut u8).add(run1 * row_bytes) } as *mut c_void, (n_win - run1) * row_bytes);
+            }
+        }
+        if !save {
+            for kv in &self.mtp_kv {
+                let per_seq = kv.kv_cache.bytes / self.max_seqs;
+                unsafe {
+                    v4_cuda_memset_async((kv.kv_cache.ptr as *mut u8).add(seq_id * per_seq) as *mut c_void, 0, per_seq, self.stream);
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn prefix_snap_save(&self, seq_id: usize, r: usize) -> Result<(), String> { self.prefix_snap_copy(seq_id, r, true) }
+    pub fn prefix_snap_restore(&self, seq_id: usize, r: usize) -> Result<(), String> { self.prefix_snap_copy(seq_id, r, false) }
 
     pub fn reset_seq_cache(&self, seq_id: usize) -> Result<(), String> {
         assert!(seq_id < self.max_seqs);
